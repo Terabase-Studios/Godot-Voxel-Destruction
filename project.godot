@@ -15,14 +15,7 @@ compatibility/default_parent_skeleton_in_mesh_instance_3d=true
 [application]
 
 config/name="voxel-destruction-addon"
-run/main_scene="res://addons/VoxelDestruction/VD Extra Resources/Demo.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
-run/max_fps=60
-config/icon="res://addons/VoxelDestruction/Nodes/voxel_object.svg"
-
-[autoload]
-
-VoxelServer="*uid://7bbbgf6wsu0i"
 
 [debug]
 

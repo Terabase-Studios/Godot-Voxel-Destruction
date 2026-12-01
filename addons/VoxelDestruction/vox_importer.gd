@@ -4,15 +4,17 @@ extends EditorImportPlugin
 class_name VoxImporter
 
 
-enum Resource_type {
-	DEFAULT = 0,
-	COMPACT = 2
-}
+# Chunk size limits. Must match VoxObject: each chunk is one texture array layer
+# of size x (size * size) texels, and Godot caps layered textures at 2048 layers.
+const MIN_CHUNK_SIZE := 4
+const MAX_CHUNK_SIZE := 128
+const DEFAULT_CHUNK_SIZE := 16
+const MAX_CHUNK_LAYERS := 2048
+
 
 enum Presets { 
 	SCALE,
 	CHUNK_SIZE,
-	RESOURCE_TYPE,
 	COLLISION_QUALITY,
 }
 
@@ -27,8 +29,6 @@ func _get_preset_name(preset_index):
 			return "Scale"
 		Presets.CHUNK_SIZE:
 			return "Chunk Size"
-		Presets.RESOURCE_TYPE:
-			return "Resource"
 		Presets.COLLISION_QUALITY:
 			return "Collision Quality"
 		_:
@@ -42,14 +42,10 @@ func _get_import_options(path, preset_index):
 			},
 			{
 			   "name": "Chunk_Size",
-			   "default_value": Vector3(16, 16, 16),
-			},
-			{
-			   "name": "Resource_type",
-			   "default_value": Resource_type.DEFAULT,
-			   "property_hint": PROPERTY_HINT_ENUM,
-			   "hint_string": "Default,Compact"
-			},
+			   "default_value": DEFAULT_CHUNK_SIZE,
+			   "property_hint": PROPERTY_HINT_RANGE,
+			   "hint_string": "%d,%d,1" % [MIN_CHUNK_SIZE, MAX_CHUNK_SIZE],
+			}
 			#{
 				#"name": "Collision_Quality",
 				#"default_value": 1,
@@ -107,7 +103,7 @@ func _import(source_file, save_path, options, r_platform_variants, r_gen_files) 
 	if options.Scale:
 		if options.Scale is Vector3 or options.Scale == 0.0:
 			options.Scale = .1
-			push_warning("[VD ADDON] Voxel Importer options.Scale is invalid. Defaulting to (.1)")
+			push_warning("[VD ADDON][IMPORTER] Voxel Importer options.Scale is invalid. Defaulting to (.1)")
 			
 		scale = Vector3(options.Scale, options.Scale, options.Scale)
 	else:
@@ -119,10 +115,11 @@ func _import(source_file, save_path, options, r_platform_variants, r_gen_files) 
 	
 	var voxels = []
 	
+	#region  --- READ FILE ---
 	# Read the file header
 	var magic = file.get_buffer(4).get_string_from_ascii()
 	if magic != "VOX ":
-		push_error("Invalid .vox file format!: ", source_file)
+		push_error("[VD ADDON][IMPORTER] Invalid .vox file format!: ", source_file)
 		file.close()
 		return Error.ERR_FILE_CORRUPT
 	
@@ -150,8 +147,12 @@ func _import(source_file, save_path, options, r_platform_variants, r_gen_files) 
 				var y = file.get_8()
 				var z = file.get_8()
 				var color_index = file.get_8()
-				voxels.append({"position": Vector3(x, y, z), "color_index": color_index})
-				positions.append(Vector3(x, y, z))
+				# MagicaVoxel is Z-up, Godot is Y-up. Rotate -90 degrees about X:
+				# (x, y, z) -> (x, z, size_y - 1 - y). A plain y/z swap would mirror the model.
+				# size.z holds the original vox Y size (see SIZE chunk above).
+				var godot_pos := Vector3(x, z, int(size.z) - 1 - y)
+				voxels.append({"position": godot_pos, "color_index": color_index})
+				positions.append(godot_pos)
 		
 		elif chunk_id == "RGBA":
 			# RGBA chunk (contains palette data)
@@ -195,154 +196,74 @@ func _import(source_file, save_path, options, r_platform_variants, r_gen_files) 
 			# Skip unknown or unused chunks
 			file.seek(file.get_position() + chunk_size)
 			wait += 1
-	
 	file.close()
+	#endregion ----------
 	
 	# Validate Voxels
 	if voxels.is_empty():
-		push_error("No voxel data found.")
+		push_error("[VD ADDON][IMPORTER] No voxel data found.")
 		return ERR_FILE_CORRUPT
-	
-	# Map materials to voxels
-	for voxel in voxels:
-		var id = voxel["color_index"]
-		if materials.has(id):
-			voxel["material"] = materials[id]
-		else:
-			voxel["material"] = Color(0, 0, 0, 0)
-	
-	# Find the origin
-	var origin = size/Vector3(round(2), round(2), round(2))
-	
-	# Create VoxelResource, some variables will be set later.
-	var voxel_resource = VoxelResource.new()
-	if options.Resource_type == 1:
-		voxel_resource = CompactVoxelResource.new()
-	else:
-		voxel_resource = VoxelResource.new()
-	voxel_resource.buffer_all()
-	voxel_resource.vox_count = voxels.size()
-	voxel_resource.vox_size = scale
-	voxel_resource.origin = origin
-	voxel_resource.size = size
-	voxel_resource.health.resize(positions.size())
-	voxel_resource.health.fill(100)
-	
-	# Create Object/Add colors/Update Positions
-	var start_voxel = voxels[0]
-	if not start_voxel.has("color") or not start_voxel["color"] or not start_voxel["color"] is Color: 
-		push_warning("Color data missing or invalid: ", source_file)
 
-	if start_voxel["position"] == null or not (start_voxel["position"] is Vector3 or start_voxel["position"] is Vector3i): 
-		push_warning("Positions data missing or invalid; Import Failed: ", source_file)
-		return Error.ERR_FILE_CORRUPT
-	var index = 0
-	for voxel in voxels:
-		var color = voxel.get("color", Color.PURPLE)
-		if color not in voxel_resource.colors:
-			voxel_resource.colors.append(color)
-			voxel_resource.materials[color] = voxel["material"]
-		voxel_resource.color_index.append(voxel_resource.colors.find(color))
-		
-		var position = voxel["position"]
-		var adjusted_position = Vector3i(position.x, position.z, position.y)
-		voxel_resource.positions.append(adjusted_position)
-		voxel_resource.positions_dict[adjusted_position] = index
-		index += 1
+	var resource := VoxResource.new()
+	var stats := resource.import_stats
+	resource.global_size = size * scale
+	resource.voxel_scale = scale.x
 	
-	# Modify object/add resource/finish Voxel Resource
-	voxel_resource.debuffer_all()
-	
-	var chunk_size
-	if options.Chunk_Size:
-		chunk_size = options.Chunk_Size
-	else:
-		chunk_size = Vector3(16, 16, 16)
-	
-	# Define vars? (This used to be Sort axes, maybe old comment?)
-	var vox_chunk_indices: PackedVector3Array
-	var chunks: Dictionary[Vector3, PackedVector3Array]
-	
-	# Create voxel dictionary
-	for voxel: Vector3i in voxel_resource.positions:
-		var chunk = Vector3(int(voxel.x/chunk_size.x), int(voxel.y/chunk_size.y), int(voxel.z/chunk_size.z))
-		vox_chunk_indices.append(chunk)
-		if not chunks.has(chunk):
-			chunks[chunk] = PackedVector3Array()
-		chunks[chunk].append(voxel)
-	
-	# Create collision
-	var starting_shapes = Array()
-	#var sample_size := 1
-	#if options.Collision_Quality == 1:
-		#sample_size = 1
-	#elif options.Collision_Quality == 2:
-		#sample_size = 2
-	#elif options.Collision_Quality == 3:
-		#sample_size = 4
-	for chunk in chunks:
-		starting_shapes.append_array(VoxelObjectUtilities.create_shapes(VoxelObjectUtilities.create_boxes(chunks[chunk]), scale, chunk))
-	
-	# Set collision VoxelResource vars
-	voxel_resource.vox_chunk_indices = vox_chunk_indices
-	voxel_resource.chunks = chunks
-	voxel_resource.starting_shapes = starting_shapes
-	
-	# --- Get visible voxels ---
-	# a. Store voxels in a dictionary with collision handling
-	var voxel_map: Dictionary = {}
-	var visible_voxels = PackedVector3Array()
-	var offsets = [Vector3i(1, 0, 0), Vector3i(-1, 0, 0),
-				   Vector3i(0, 1, 0), Vector3i(0, -1, 0),
-				   Vector3i(0, 0, 1), Vector3i(0, 0, -1)]
+	#region --- COLOR ---
+	var color_pallet: Array[Color] = []
+	# Build the color pallet
+	for vox_color in colors:
+		if vox_color not in color_pallet:
+			color_pallet.append(vox_color)
+	# Sort by hue
+	color_pallet.sort_custom(func(a: Color, b: Color) -> bool: 
+		return a.h < b.h
+	)
+	for color in color_pallet:
+		resource.color_mat[color] = null
+	# We can't use sort_custom on packed arrays so we compact it here
+	resource.color_pallet = PackedColorArray(color_pallet).duplicate()
+	#endregion ----------
 
-	# b. Populate hash map
-	for vox: Vector3i in voxel_resource.positions:
-		var hash = hash_voxel(vox)
-		if hash in voxel_map:
-			voxel_map[hash].append(vox)  # Handle collisions by storing multiple voxels at the same hash
-		else:
-			voxel_map[hash] = [vox]
-	
-	# c. Find visible voxels
-	for vox: Vector3i in voxel_resource.positions:
-		for offset in offsets:
-			var neighbor_vox: Vector3i = vox + offset
-			var hash = hash_voxel(neighbor_vox)
-			
-			# Check if the hash exists AND verify actual position match
-			if hash not in voxel_map or neighbor_vox not in voxel_map[hash]:
-				visible_voxels.append(vox)
-				break  # No need to check other directions
-	
-	voxel_resource.buffer("visible_voxels")
-	voxel_resource.visible_voxels = visible_voxels
-	
-	# Set data size if result is compressed voxel obj:
-	if options.Resource_type == 1:
-		var initial_data_size: float = 0
-		var compressed_data_size: float = 0
-		for bytes in voxel_resource._property_size.values():
-			initial_data_size += bytes
-		for property in voxel_resource._data:
-			var bytes = voxel_resource._data[property].size()
-			compressed_data_size += bytes
-		voxel_resource.compression = (1-(compressed_data_size/initial_data_size)) * 100
-	
-	voxel_resource.debuffer_all()
-	
-	var err = ResourceSaver.save(voxel_resource, "%s.%s" % [save_path, _get_save_extension()])
+	#region --- Chunks ---
+	var chunk_size: int = int(options.Chunk_Size) if options.Chunk_Size else DEFAULT_CHUNK_SIZE
+	if chunk_size < MIN_CHUNK_SIZE or chunk_size > MAX_CHUNK_SIZE:
+		var clamped := clampi(chunk_size, MIN_CHUNK_SIZE, MAX_CHUNK_SIZE)
+		push_warning("[VD ADDON][IMPORTER] Chunk_Size %d is outside %d-%d. Using %d." % [chunk_size, MIN_CHUNK_SIZE, MAX_CHUNK_SIZE, clamped])
+		chunk_size = clamped
+	resource.chunk_density = chunk_size * chunk_size * chunk_size
+	resource.chunk_size = chunk_size
+
+	var i = -1
+	for voxel: Vector3i in positions:
+		i += 1
+		# Find Chunk
+		var chunk := Vector3i(int(voxel.x/chunk_size), int(voxel.y/chunk_size), int(voxel.z/chunk_size))
+		# Init Chunk
+		if not resource.chunks.has(chunk):
+			resource.chunks[chunk] = PackedByteArray()
+			resource.chunks[chunk].resize(resource.chunk_density)
+		# Find Local Coords
+		var local_x = posmod(voxel.x, chunk_size)
+		var local_y = posmod(voxel.y, chunk_size)
+		var local_z = posmod(voxel.z, chunk_size)
+		# 3D -> 1D (X first, then Y, then Z)
+		var index = local_x + local_y * chunk_size + local_z * chunk_size * chunk_size
+		# Set Voxel ID - Could optimize by keeping a dictionary of color to pallet index
+		resource.chunks[chunk][index] = color_pallet.find(colors[i]) + 1
+	if resource.chunks.size() > MAX_CHUNK_LAYERS:
+		push_error("[VD ADDON][IMPORTER] Chunk_Size %d produces %d chunks (max %d). Use a larger Chunk_Size for: %s" % [chunk_size, resource.chunks.size(), MAX_CHUNK_LAYERS, source_file])
+		return ERR_PARAMETER_RANGE_ERROR
+	# Do some stats stuff for debugging
+	stats.vox_count = positions.size()
+	stats.chunk_count = resource.chunks.size()
+	stats.chunk_efficiency = float(stats.vox_count) / float(stats.chunk_count * resource.chunk_density)
+	#endregion ---------
+
+	var err = ResourceSaver.save(resource, "%s.%s" % [save_path, _get_save_extension()])
 	if err != OK:
 		print(ERROR_DESCRIPTIONS[err])
 	return err
-
-
-func hash_voxel(v: Vector3i) -> int:
-	return ((v.x * 73856093) ^ (v.y * 19349663) ^ (v.z * 83492791)) % 1000003
-
-
-
-
 
 
 const ERROR_DESCRIPTIONS = {
@@ -396,4 +317,3 @@ const ERROR_DESCRIPTIONS = {
 	47: "ERR_BUG: Internal bug encountered.",
 	48: "ERR_PRINTER_ON_FIRE: Printer is on fire! (joke error, rarely used)."
 }
-
