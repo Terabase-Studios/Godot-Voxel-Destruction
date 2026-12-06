@@ -11,7 +11,188 @@ class_name VoxObject
 			_clear_gpu_data()
 
 
-#region GPU DATA
+func _ready() -> void:
+	if Engine.is_editor_hint() or vox_resource == null:
+		return
+	_generate_collision()
+
+
+#region COLLSION HANDLING
+## The factor by which the voxel chunk is simplified. [br]
+## Higher values reduce detail and geometry for better performance. [br]
+## Limited by [member VoxResource.chunk_size], the bigger the chunk size, [br]
+## the more things may be simplified.
+@export_range(1, 16, 1, "or_greater") var simplification_factor: int = 2:
+	set(value):
+		simplification_factor = min(value, vox_resource.chunk_size  / 4)
+
+var _body: StaticBody3D
+
+func _generate_collision():
+	if vox_resource == null:
+		push_error("[VD ADDON][VoxelObject][%s]: No VoxResource provided." % name)
+		return
+
+	_body = StaticBody3D.new()
+	add_child(_body)
+	for chunk_pos: Vector3i in vox_resource.chunks.keys():
+		_regenerate_chunk_collision(chunk_pos)
+
+
+func _regenerate_chunk_collision(chunk_position: Vector3i) -> void:
+	var size := vox_resource.chunk_size
+	var simplified_size := size / simplification_factor
+	var cell_size := vox_resource.voxel_scale * simplification_factor
+	var simplified := _simplify_chunk(vox_resource.chunks[chunk_position], simplification_factor)
+	var boxes := _greedy_mesher(simplified, simplified_size)
+	var chunk_offset = Vector3(chunk_position * size) * vox_resource.voxel_scale - (vox_resource.global_size / 2)
+	_generate_chunk_collisions(boxes, cell_size, chunk_offset)
+
+func _simplify_chunk(chunk: PackedByteArray, scale_factor: int) -> PackedByteArray:
+	if scale_factor < 2:
+		return chunk
+	var target_size := vox_resource.chunk_size / scale_factor
+	var result := PackedByteArray()
+	result.resize(target_size * target_size * target_size)
+
+	for z in range(target_size):
+		for y in range(target_size):
+			for x in range(target_size):
+				var counts: Dictionary = {}
+				var solid_count := 0
+
+				# Sample source region
+				for sz in range(scale_factor):
+					for sy in range(scale_factor):
+						for sx in range(scale_factor):
+							var source_x := x * scale_factor + sx
+							var source_y := y * scale_factor + sy
+							var source_z := z * scale_factor + sz
+
+							var index: int = source_x + source_y * vox_resource.chunk_size + source_z * vox_resource.chunk_size * vox_resource.chunk_size
+							var id := chunk[index]
+
+							if id == 0:
+								continue
+
+							solid_count += 1
+							counts[id] = counts.get(id, 0) + 1
+
+				# Select dominant material
+				var result_id := 0
+				var best_count := 0
+
+				if solid_count * 2 > scale_factor * scale_factor * scale_factor:
+					for id in counts:
+						var count: int = counts[id]
+
+						if count > best_count:
+							best_count = count
+							result_id = id
+
+				var target_index := x + y * target_size + z * target_size * target_size
+				result[target_index] = result_id
+
+	return result
+
+func _greedy_mesher(chunk: PackedByteArray, chunk_size: int) -> PackedVector3Array:
+	if chunk.size() != chunk_size * chunk_size * chunk_size:
+		push_error("Invalid chunk size.")
+		return PackedVector3Array()
+
+	var result := PackedVector3Array()
+
+	# Tracks which voxels have already been merged into a box.
+	var processed := PackedByteArray()
+	processed.resize(chunk.size())
+
+	# Iterate through every voxel.
+	for z in range(chunk_size):
+		for y in range(chunk_size):
+			for x in range(chunk_size):
+
+				var index := x + y * chunk_size + z * chunk_size * chunk_size
+
+				# Skip empty or already processed voxels.
+				if chunk[index] == 0 or processed[index]:
+					continue
+
+				# Initial box dimensions.
+				var width := 1
+				var height := 1
+				var depth := 1
+
+				# Expand along X.
+				while x + width < chunk_size:
+					var i := (x + width) + y * chunk_size + z * chunk_size * chunk_size
+
+					if chunk[i] == 0 or processed[i]:
+						break
+
+					width += 1
+
+				# Expand along Y.
+				while y + height < chunk_size:
+					var can_expand := true
+
+					for dx in range(width):
+						var i := (x + dx) + (y + height) * chunk_size + z * chunk_size * chunk_size
+
+						if chunk[i] == 0 or processed[i]:
+							can_expand = false
+							break
+
+					if not can_expand:
+						break
+
+					height += 1
+
+				# Expand along Z.
+				while z + depth < chunk_size:
+					var can_expand := true
+
+					for dy in range(height):
+						for dx in range(width):
+							var i := (x + dx) + (y + dy) * chunk_size + (z + depth) * chunk_size * chunk_size
+
+							if chunk[i] == 0 or processed[i]:
+								can_expand = false
+								break
+
+						if not can_expand:
+							break
+
+					if not can_expand:
+						break
+
+					depth += 1
+
+				# Mark all voxels inside the box as processed.
+				for dz in range(depth):
+					for dy in range(height):
+						for dx in range(width):
+							var i := (x + dx) + (y + dy) * chunk_size + (z + dz) * chunk_size * chunk_size
+							processed[i] = 1
+
+				# Store box origin and dimensions.
+				result.append(Vector3(x, y, z))
+				result.append(Vector3(width, height, depth))
+
+	return result	
+
+# TODO: REPLACE THIS WITH USING THE PHYSICS SERVER DIRECTLY
+func _generate_chunk_collisions(boxes: PackedVector3Array, cell_size: float, chunk_offset: Vector3) -> void:
+	for i in range(0, boxes.size(), 2):
+		var shape := BoxShape3D.new()
+		shape.size = boxes[i + 1] * cell_size
+		var col := CollisionShape3D.new()
+		col.shape = shape
+		col.position = chunk_offset + (boxes[i] + boxes[i + 1] * 0.5) * cell_size
+		_body.add_child(col)
+#endregion
+
+
+#region VISUAL HANDLING
 # Limits imposed by the Texture2DArray layout: one layer per chunk, size x size*size texels.
 const MAX_CHUNK_SIZE := 128
 const MAX_CHUNK_LAYERS := 2048

@@ -13,4 +13,4 @@ dest_files=["res://.godot/imported/MillionVoxels.vox-9f186bfa49d1ff854fd318f671c
 [params]
 
 Scale=0.1
-Chunk_Size=16
+Chunk_Size=10

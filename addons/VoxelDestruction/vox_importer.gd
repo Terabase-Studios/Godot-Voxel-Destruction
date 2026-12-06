@@ -127,13 +127,14 @@ func _import(source_file, save_path, options, r_platform_variants, r_gen_files) 
 	
 	var wait = 0
 	# Read chunks
-	while not file.eof_reached() and not wait == 20000:
+	while file.get_position() < file.get_length()  and not wait == 20000:
+	# Read data
 		var chunk_id = file.get_buffer(4).get_string_from_ascii()
 		var chunk_size = file.get_32()
 		var child_chunk_size = file.get_32()
 		
 		if chunk_id == "SIZE":
-			# SIZE chunk (contains model dimensions)
+			# SIZE chunk
 			var size_x = file.get_32()
 			var size_y = file.get_32()
 			var size_z = file.get_32()
@@ -149,13 +150,13 @@ func _import(source_file, save_path, options, r_platform_variants, r_gen_files) 
 				var color_index = file.get_8()
 				# MagicaVoxel is Z-up, Godot is Y-up. Rotate -90 degrees about X:
 				# (x, y, z) -> (x, z, size_y - 1 - y). A plain y/z swap would mirror the model.
-				# size.z holds the original vox Y size (see SIZE chunk above).
+				# size.z holds the original vox Y size.
 				var godot_pos := Vector3(x, z, int(size.z) - 1 - y)
 				voxels.append({"position": godot_pos, "color_index": color_index})
 				positions.append(godot_pos)
 		
 		elif chunk_id == "RGBA":
-			# RGBA chunk (contains palette data)
+			# RGBA chunk
 			var palette = []
 			for i in range(256):
 				var r = file.get_8()
@@ -189,7 +190,6 @@ func _import(source_file, save_path, options, r_platform_variants, r_gen_files) 
 					"_d": pass
 					"_type": pass
 
-			# Store by material_id (1-based, like palette)
 			materials[material_id] = mat
 
 		else:
@@ -226,6 +226,7 @@ func _import(source_file, save_path, options, r_platform_variants, r_gen_files) 
 	#endregion ----------
 
 	#region --- Chunks ---
+	# TODO: Have -1 chunk size be default and have it autoselect
 	var chunk_size: int = int(options.Chunk_Size) if options.Chunk_Size else DEFAULT_CHUNK_SIZE
 	if chunk_size < MIN_CHUNK_SIZE or chunk_size > MAX_CHUNK_SIZE:
 		var clamped := clampi(chunk_size, MIN_CHUNK_SIZE, MAX_CHUNK_SIZE)
