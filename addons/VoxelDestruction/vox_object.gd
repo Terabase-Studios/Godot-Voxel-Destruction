@@ -9,44 +9,156 @@ class_name VoxObject
 			_generate_gpu_data()
 		else:
 			_clear_gpu_data()
+		if not Engine.is_editor_hint():
+			if value:
+				_generate_collision()
+			else:
+				_clear_collision()
+		_invalidate_debug()
 
 
 func _ready() -> void:
+	_apply_debug_visibility()
 	if Engine.is_editor_hint() or vox_resource == null:
 		return
 	_generate_collision()
 
 
-#region COLLSION HANDLING
+#region COLLISION HANDLING
+@export_group("Collision")
 ## The factor by which the voxel chunk is simplified. [br]
 ## Higher values reduce detail and geometry for better performance. [br]
 ## Limited by [member VoxResource.chunk_size], the bigger the chunk size, [br]
 ## the more things may be simplified.
 @export_range(1, 16, 1, "or_greater") var simplification_factor: int = 2:
 	set(value):
-		simplification_factor = min(value, vox_resource.chunk_size  / 4)
+		value = mini(value, vox_resource.chunk_size  / 4)
+		var size: int = vox_resource.chunk_size
+		var factor := clampi(value, 1, maxi(size / 4, 1))
+		while size % value != 0:
+			value += 1 if value > simplification_factor else -1
+		simplification_factor = value
+		_invalidate_debug()
+		if not Engine.is_editor_hint():
+			_generate_collision()
 
-var _body: StaticBody3D
+@export_flags_3d_physics var collision_layer: int = 1
+@export_flags_3d_physics var collision_mask: int = 1
 
-func _generate_collision():
+var _chunk_to_body: Dictionary[Vector3i, RID] = {}
+var _chunk_to_shapes: Dictionary[Vector3i, Array] = {} # Array of shape RIDs
+
+
+func _notification(what: int) -> void:
+	match what:
+		NOTIFICATION_ENTER_WORLD:
+			set_notify_transform(true)
+			var space := get_world_3d().space
+			for body: RID in _chunk_to_body.values():
+				PhysicsServer3D.body_set_state(body, PhysicsServer3D.BODY_STATE_TRANSFORM, global_transform)
+				PhysicsServer3D.body_set_space(body, space)
+		NOTIFICATION_EXIT_WORLD:
+			for body: RID in _chunk_to_body.values():
+				PhysicsServer3D.body_set_space(body, RID())
+		NOTIFICATION_TRANSFORM_CHANGED:
+			for body: RID in _chunk_to_body.values():
+				PhysicsServer3D.body_set_state(body, PhysicsServer3D.BODY_STATE_TRANSFORM, global_transform)
+		NOTIFICATION_PREDELETE:
+			_clear_collision()
+
+
+func _generate_collision() -> void:
 	if vox_resource == null:
 		push_error("[VD ADDON][VoxelObject][%s]: No VoxResource provided." % name)
 		return
 
-	_body = StaticBody3D.new()
-	add_child(_body)
+	_clear_collision()
 	for chunk_pos: Vector3i in vox_resource.chunks.keys():
 		_regenerate_chunk_collision(chunk_pos)
 
 
+## Largest usable factor <= simplification_factor that divides the chunk evenly.
+func _get_effective_factor() -> int:
+	var size: int = vox_resource.chunk_size
+	var factor := clampi(simplification_factor, 1, maxi(size / 4, 1))
+	while size % factor != 0:
+		factor -= 1
+	return factor
+
+
+func _get_chunk_offset(chunk_position: Vector3i) -> Vector3:
+	return Vector3(chunk_position * vox_resource.chunk_size) * vox_resource.voxel_scale - (vox_resource.global_size / 2)
+
+
+## Computes the simplified collision boxes for one chunk, in this node's local space.
+## Shared by the physics bodies and the debug view so they can never disagree.
+## Returns {} if the chunk has no solid voxels.
+func _compute_chunk_collision(chunk_position: Vector3i) -> Dictionary:
+	if not vox_resource.chunks.has(chunk_position):
+		return {}
+
+	var size: int = vox_resource.chunk_size
+	var factor := _get_effective_factor()
+	var cell_size: float = vox_resource.voxel_scale * factor
+	var simplified := _simplify_chunk(vox_resource.chunks[chunk_position], factor)
+	var boxes := _greedy_mesher(simplified, size / factor)
+	if boxes.is_empty():
+		return {}
+
+	return {
+		"boxes": boxes,
+		"cell_size": cell_size,
+		"offset": _get_chunk_offset(chunk_position),
+	}
+
+
 func _regenerate_chunk_collision(chunk_position: Vector3i) -> void:
-	var size := vox_resource.chunk_size
-	var simplified_size := size / simplification_factor
-	var cell_size := vox_resource.voxel_scale * simplification_factor
-	var simplified := _simplify_chunk(vox_resource.chunks[chunk_position], simplification_factor)
-	var boxes := _greedy_mesher(simplified, simplified_size)
-	var chunk_offset = Vector3(chunk_position * size) * vox_resource.voxel_scale - (vox_resource.global_size / 2)
-	_generate_chunk_collisions(boxes, cell_size, chunk_offset)
+	_free_chunk_collision(chunk_position)
+	var data := _compute_chunk_collision(chunk_position)
+	if data.is_empty():
+		return
+	_generate_chunk_collisions(chunk_position, data.boxes, data.cell_size, data.offset)
+
+
+func _generate_chunk_collisions(chunk_position: Vector3i, boxes: PackedVector3Array, cell_size: float, chunk_offset: Vector3) -> void:
+	var body := PhysicsServer3D.body_create()
+	PhysicsServer3D.body_set_mode(body, PhysicsServer3D.BODY_MODE_STATIC)
+	PhysicsServer3D.body_set_collision_layer(body, collision_layer)
+	PhysicsServer3D.body_set_collision_mask(body, collision_mask)
+	# Makes raycasts and contacts report this node as the collider.
+	PhysicsServer3D.body_attach_object_instance_id(body, get_instance_id())
+
+	var shapes: Array[RID] = []
+	for i in range(0, boxes.size(), 2):
+		var shape := PhysicsServer3D.box_shape_create()
+		# The server takes HALF extents, unlike BoxShape3D.size.
+		PhysicsServer3D.shape_set_data(shape, boxes[i + 1] * cell_size * 0.5)
+		var origin := chunk_offset + (boxes[i] + boxes[i + 1] * 0.5) * cell_size
+		PhysicsServer3D.body_add_shape(body, shape, Transform3D(Basis.IDENTITY, origin))
+		shapes.append(shape)
+
+	_chunk_to_body[chunk_position] = body
+	_chunk_to_shapes[chunk_position] = shapes
+
+	if is_inside_tree():
+		PhysicsServer3D.body_set_state(body, PhysicsServer3D.BODY_STATE_TRANSFORM, global_transform)
+		PhysicsServer3D.body_set_space(body, get_world_3d().space)
+
+
+func _free_chunk_collision(chunk_position: Vector3i) -> void:
+	if _chunk_to_body.has(chunk_position):
+		PhysicsServer3D.free_rid(_chunk_to_body[chunk_position])
+		_chunk_to_body.erase(chunk_position)
+	if _chunk_to_shapes.has(chunk_position):
+		for shape: RID in _chunk_to_shapes[chunk_position]:
+			PhysicsServer3D.free_rid(shape)
+		_chunk_to_shapes.erase(chunk_position)
+
+
+func _clear_collision() -> void:
+	for chunk_pos: Vector3i in _chunk_to_body.keys():
+		_free_chunk_collision(chunk_pos)
+
 
 func _simplify_chunk(chunk: PackedByteArray, scale_factor: int) -> PackedByteArray:
 	if scale_factor < 2:
@@ -94,6 +206,7 @@ func _simplify_chunk(chunk: PackedByteArray, scale_factor: int) -> PackedByteArr
 				result[target_index] = result_id
 
 	return result
+
 
 func _greedy_mesher(chunk: PackedByteArray, chunk_size: int) -> PackedVector3Array:
 	if chunk.size() != chunk_size * chunk_size * chunk_size:
@@ -178,18 +291,8 @@ func _greedy_mesher(chunk: PackedByteArray, chunk_size: int) -> PackedVector3Arr
 				result.append(Vector3(x, y, z))
 				result.append(Vector3(width, height, depth))
 
-	return result	
-
-# TODO: REPLACE THIS WITH USING THE PHYSICS SERVER DIRECTLY
-func _generate_chunk_collisions(boxes: PackedVector3Array, cell_size: float, chunk_offset: Vector3) -> void:
-	for i in range(0, boxes.size(), 2):
-		var shape := BoxShape3D.new()
-		shape.size = boxes[i + 1] * cell_size
-		var col := CollisionShape3D.new()
-		col.shape = shape
-		col.position = chunk_offset + (boxes[i] + boxes[i + 1] * 0.5) * cell_size
-		_body.add_child(col)
-#endregion
+	return result
+#endregion COLLISION HANDLING
 
 
 #region VISUAL HANDLING
@@ -208,6 +311,9 @@ var _chunk_origin := Vector3i.ZERO
 # 256x1 color palette: texel N is the color of voxel id N.
 var _palette_texture: ImageTexture
 # ---------
+
+# Used to ensure that the mesh is unique
+var _owned_material: ShaderMaterial
 
 
 func _clear_gpu_data() -> void:
@@ -283,6 +389,9 @@ func _update_gpu_chunk(chunk_position: Vector3i) -> void:
 
 	# Re-bind so the material is guaranteed to hold the updated texture.
 	_set_shader_param("voxel_chunks", _voxel_texture)
+
+	# The cached debug overlay no longer matches the voxel data.
+	_invalidate_debug()
 
 
 # Builds the small 3D lookup texture that lets shaders find a chunk's layer,
@@ -384,11 +493,184 @@ func _remove_shader_params() -> void:
 	_set_shader_param("volume_size", Vector3i.ZERO)
 	_set_shader_param("volume_extent", Vector3.ONE)
 
-
-func _set_shader_param(param: StringName, value: Variant) -> void:
+func _ensure_unique_material() -> ShaderMaterial:
 	var mat := material_override as ShaderMaterial
 	if mat == null:
-		push_error("[VD ADDON][VoxelObject][%s]: Failed to update non-existant texture." % name)
+		return null
+	if mat != _owned_material:
+		mat = mat.duplicate() as ShaderMaterial
+		material_override = mat
+		_owned_material = mat
+	return mat
+
+
+func _set_shader_param(param: StringName, value: Variant) -> void:
+	var mat := _ensure_unique_material()
+	if mat == null:
+		push_error("[VD ADDON][VoxelObject][%s]: material_override is not a ShaderMaterial." % name)
 		return
 	mat.set_shader_parameter(param, value)
 #endregion
+
+
+#region DEBUG
+@export_group("Debug")
+## Draws a colored wireframe around every chunk.
+@export var debug_show_chunks := false:
+	set(value):
+		debug_show_chunks = value
+		if is_node_ready():
+			_apply_debug_visibility()
+## Draws a colored wireframe around every collision box.
+@export var debug_show_collision := false:
+	set(value):
+		debug_show_collision = value
+		if is_node_ready():
+			_apply_debug_visibility()
+## See the wireframe through the [member VoxelObject].
+@export var debug_xray := false:
+	set(value):
+		debug_xray = value
+		if _debug_material:
+			_debug_material.no_depth_test = value
+
+var _debug_chunks_node: MeshInstance3D
+var _debug_collision_node: MeshInstance3D
+var _debug_material: StandardMaterial3D
+var _debug_invalidate_queued := false
+var _debug_expansion := 0.005:
+	set(value):
+		_debug_expansion = maxf(value, 0.0)
+		_invalidate_debug()
+
+func set_debug(show_chunks: bool, show_collision: bool) -> void:
+	debug_show_chunks = show_chunks
+	debug_show_collision = show_collision
+
+
+# Shows or hides the overlays, building their meshes on first use.
+func _apply_debug_visibility() -> void:
+	if vox_resource == null:
+		_free_debug_nodes()
+		return
+
+	if debug_show_chunks and _debug_chunks_node == null:
+		_debug_chunks_node = _make_debug_node("_VoxDebugChunks", _build_chunk_bounds_mesh())
+	if _debug_chunks_node:
+		_debug_chunks_node.visible = debug_show_chunks
+
+	if debug_show_collision and _debug_collision_node == null:
+		_debug_collision_node = _make_debug_node("_VoxDebugCollision", _build_collision_boxes_mesh())
+	if _debug_collision_node:
+		_debug_collision_node.visible = debug_show_collision
+
+
+func _invalidate_debug() -> void:
+	if _debug_invalidate_queued:
+		return
+	_debug_invalidate_queued = true
+	_do_invalidate_debug.call_deferred()
+
+
+func _do_invalidate_debug() -> void:
+	_debug_invalidate_queued = false
+	_free_debug_nodes()
+	if is_node_ready():
+		_apply_debug_visibility()
+
+
+func _free_debug_nodes() -> void:
+	for node in [_debug_chunks_node, _debug_collision_node]:
+		if is_instance_valid(node):
+			node.queue_free()
+	_debug_chunks_node = null
+	_debug_collision_node = null
+
+
+func _get_debug_material() -> StandardMaterial3D:
+	if _debug_material == null:
+		_debug_material = StandardMaterial3D.new()
+		_debug_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_debug_material.vertex_color_use_as_albedo = true
+		_debug_material.no_depth_test = debug_xray
+	return _debug_material
+
+
+func _make_debug_node(node_name: String, debug_mesh: ArrayMesh) -> MeshInstance3D:
+	var node := MeshInstance3D.new()
+	node.name = node_name
+	node.mesh = debug_mesh
+	node.material_override = _get_debug_material()
+	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(node, false, Node.INTERNAL_MODE_FRONT)
+	return node
+
+
+func _build_chunk_bounds_mesh() -> ArrayMesh:
+	var verts := PackedVector3Array()
+	var colors := PackedColorArray()
+	# Pushed out twice as far as the collision boxes, see debug_expansion.
+	var expand := Vector3.ONE * vox_resource.voxel_scale * _debug_expansion * 2.0
+	var extent := Vector3.ONE * vox_resource.chunk_size * vox_resource.voxel_scale + expand * 2.0
+
+	for chunk_pos: Vector3i in vox_resource.chunks.keys():
+		_append_box_lines(verts, colors, _get_chunk_offset(chunk_pos) - expand, extent,
+			Color.from_hsv(_chunk_hue(chunk_pos), 0.9, 1.0))
+	return _lines_to_mesh(verts, colors)
+
+
+func _build_collision_boxes_mesh() -> ArrayMesh:
+	var verts := PackedVector3Array()
+	var colors := PackedColorArray()
+	var total_boxes := 0
+	var expand := Vector3.ONE * vox_resource.voxel_scale * _debug_expansion
+
+	for chunk_pos: Vector3i in vox_resource.chunks.keys():
+		var data := _compute_chunk_collision(chunk_pos)
+		if data.is_empty():
+			continue
+
+		var chunk_hue := _chunk_hue(chunk_pos)
+		var boxes: PackedVector3Array = data.boxes
+		var cell_size: float = data.cell_size
+
+		for i in range(0, boxes.size(), 2):
+			var box_min: Vector3 = data.offset + boxes[i] * cell_size - expand
+			var box_size: Vector3 = boxes[i + 1] * cell_size + expand * 2.0
+			var hue := fposmod(chunk_hue + (i / 2) * 0.618034, 1.0)
+			_append_box_lines(verts, colors, box_min, box_size, Color.from_hsv(hue, 0.6, 1.0))
+			total_boxes += 1
+
+	return _lines_to_mesh(verts, colors)
+
+
+func _chunk_hue(chunk_position: Vector3i) -> float:
+	return float(hash(chunk_position) & 0xFFFF) / 65535.0
+
+
+func _lines_to_mesh(verts: PackedVector3Array, colors: PackedColorArray) -> ArrayMesh:
+	if verts.is_empty():
+		return null
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_COLOR] = colors
+	var debug_mesh := ArrayMesh.new()
+	debug_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_LINES, arrays)
+	return debug_mesh
+
+
+# Appends the 12 edges of an axis-aligned box as line segments.
+func _append_box_lines(verts: PackedVector3Array, colors: PackedColorArray, box_min: Vector3, box_size: Vector3, color: Color) -> void:
+	for i in 8:
+		for bit in [1, 2, 4]:
+			if i & bit != 0:
+				continue
+			var a := Vector3(i & 1, (i >> 1) & 1, (i >> 2) & 1)
+			var j: int = i | bit
+			var b := Vector3(j & 1, (j >> 1) & 1, (j >> 2) & 1)
+			verts.append(box_min + a * box_size)
+			verts.append(box_min + b * box_size)
+			colors.append(color)
+			colors.append(color)
+#endregion DEBUG
