@@ -1,3 +1,9 @@
+# Godot Voxel Destruction
+
+> [!IMPORTANT]
+> A COMPLETE REWRITE is in the works!! The plan is to cut out all unnecessary features and to make core mechanics complete and stable. =D
+> I'm shifting focus to making this give you the foundation required to make voxel destruction and letting the you build from there!
+
 > [!IMPORTANT]
 > This project is **NOT** vibe-coded. I do not know why copilot is listed as a *contributor* as it  
 > has no co-authors or contributions in any commit, but I guess GitHub is doing whatever now.
