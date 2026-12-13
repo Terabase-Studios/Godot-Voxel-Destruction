@@ -1,0 +1,16 @@
+[remap]
+
+importer="vox_object.voxel_destruction"
+type="VoxelResource"
+uid="uid://dsy11b7caujle"
+path="res://.godot/imported/LargeCube.vox-d0f775c8b5da4f034fc1e291c18d505e.tres"
+
+[deps]
+
+source_file="res://test/LargeCube.vox"
+dest_files=["res://.godot/imported/LargeCube.vox-d0f775c8b5da4f034fc1e291c18d505e.tres"]
+
+[params]
+
+Scale=0.1
+Chunk_Size=16

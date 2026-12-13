@@ -1,0 +1,16 @@
+[remap]
+
+importer="vox_object.voxel_destruction"
+type="VoxelResource"
+uid="uid://bpp8dv8ryievt"
+path="res://.godot/imported/Kitty.vox-7e68a7251a1d84c30be0fc095b8eb437.tres"
+
+[deps]
+
+source_file="res://test/Kitty.vox"
+dest_files=["res://.godot/imported/Kitty.vox-7e68a7251a1d84c30be0fc095b8eb437.tres"]
+
+[params]
+
+Scale=0.05
+Chunk_Size=16

@@ -21,7 +21,20 @@ func _ready() -> void:
 	_apply_debug_visibility()
 	if Engine.is_editor_hint() or vox_resource == null:
 		return
-	_generate_collision()
+	#_generate_collision()
+
+
+#region DESTRUCTION
+func damage_chunk(chunk_index: Vector3i):
+	print("Damaging chunk! ", chunk_index)
+	vox_resource.chunks.erase(chunk_index)
+	_regenerate_chunk(chunk_index)
+
+
+func _regenerate_chunk(chunk_index: Vector3i):
+	_regenerate_chunk_collision(chunk_index)
+	_update_gpu_chunk(chunk_index)
+#endregion
 
 
 #region COLLISION HANDLING
@@ -42,10 +55,11 @@ func _ready() -> void:
 		if not Engine.is_editor_hint():
 			_generate_collision()
 
-@export_flags_3d_physics var collision_layer: int = 1
-@export_flags_3d_physics var collision_mask: int = 1
+@export_flags_3d_physics var collision_layer: int = 1 ## See [member CollisionObject3D.collision_layer].
+@export_flags_3d_physics var collision_mask: int = 1 ## See [member CollisionObject3D.collision_mask].
 
 var _chunk_to_body: Dictionary[Vector3i, RID] = {}
+var _body_to_chunk: Dictionary[RID, Vector3i] = {}
 var _chunk_to_shapes: Dictionary[Vector3i, Array] = {} # Array of shape RIDs
 
 
@@ -77,7 +91,7 @@ func _generate_collision() -> void:
 		_regenerate_chunk_collision(chunk_pos)
 
 
-## Largest usable factor <= simplification_factor that divides the chunk evenly.
+# Largest usable factor <= simplification_factor that divides the chunk evenly.
 func _get_effective_factor() -> int:
 	var size: int = vox_resource.chunk_size
 	var factor := clampi(simplification_factor, 1, maxi(size / 4, 1))
@@ -90,9 +104,9 @@ func _get_chunk_offset(chunk_position: Vector3i) -> Vector3:
 	return Vector3(chunk_position * vox_resource.chunk_size) * vox_resource.voxel_scale - (vox_resource.global_size / 2)
 
 
-## Computes the simplified collision boxes for one chunk, in this node's local space.
-## Shared by the physics bodies and the debug view so they can never disagree.
-## Returns {} if the chunk has no solid voxels.
+# Computes the simplified collision boxes for one chunk, in this node's local space.
+# Shared by the physics bodies and the debug view so they can never disagree.
+# Returns {} if the chunk has no solid voxels.
 func _compute_chunk_collision(chunk_position: Vector3i) -> Dictionary:
 	if not vox_resource.chunks.has(chunk_position):
 		return {}
@@ -138,6 +152,7 @@ func _generate_chunk_collisions(chunk_position: Vector3i, boxes: PackedVector3Ar
 		shapes.append(shape)
 
 	_chunk_to_body[chunk_position] = body
+	_body_to_chunk[body] = chunk_position
 	_chunk_to_shapes[chunk_position] = shapes
 
 	if is_inside_tree():
@@ -147,7 +162,9 @@ func _generate_chunk_collisions(chunk_position: Vector3i, boxes: PackedVector3Ar
 
 func _free_chunk_collision(chunk_position: Vector3i) -> void:
 	if _chunk_to_body.has(chunk_position):
-		PhysicsServer3D.free_rid(_chunk_to_body[chunk_position])
+		var rid := _chunk_to_body[chunk_position]
+		PhysicsServer3D.free_rid(rid)
+		_body_to_chunk.erase(rid)
 		_chunk_to_body.erase(chunk_position)
 	if _chunk_to_shapes.has(chunk_position):
 		for shape: RID in _chunk_to_shapes[chunk_position]:
@@ -297,8 +314,8 @@ func _greedy_mesher(chunk: PackedByteArray, chunk_size: int) -> PackedVector3Arr
 
 #region VISUAL HANDLING
 # Limits imposed by the Texture2DArray layout: one layer per chunk, size x size*size texels.
-const MAX_CHUNK_SIZE := 128
-const MAX_CHUNK_LAYERS := 2048
+const _MAX_CHUNK_SIZE := 128
+const _MAX_CHUNK_LAYERS := 2048
 
 # --- GPU DATA ---
 var _voxel_texture: Texture2DArray
@@ -337,11 +354,11 @@ func _generate_gpu_data() -> void:
 	var size := vox_resource.chunk_size
 	var expected_bytes := size * size * size
 
-	if size < 1 or size > MAX_CHUNK_SIZE:
-		push_error("[VD ADDON][VoxelObject][%s]: chunk_size %d is outside the supported range 1-%d." % [name, size, MAX_CHUNK_SIZE])
+	if size < 1 or size > _MAX_CHUNK_SIZE:
+		push_error("[VD ADDON][VoxelObject][%s]: chunk_size %d is outside the supported range 1-%d." % [name, size, _MAX_CHUNK_SIZE])
 		return
-	if vox_resource.chunks.size() > MAX_CHUNK_LAYERS:
-		push_error("[VD ADDON][VoxelObject][%s]: %d chunks exceeds the %d layer limit. Re-import with a larger chunk size." % [name, vox_resource.chunks.size(), MAX_CHUNK_LAYERS])
+	if vox_resource.chunks.size() > _MAX_CHUNK_LAYERS:
+		push_error("[VD ADDON][VoxelObject][%s]: %d chunks exceeds the %d layer limit. Re-import with a larger chunk size." % [name, vox_resource.chunks.size(), _MAX_CHUNK_LAYERS])
 		return
 
 	for chunk_position: Vector3i in vox_resource.chunks.keys():
@@ -374,23 +391,25 @@ func _update_gpu_chunk(chunk_position: Vector3i) -> void:
 	if not _chunk_to_layer.has(chunk_position):
 		push_error("[VD ADDON][VoxelObject][%s]: Chunk has no allocated GPU layer." % name)
 		return
-	if not vox_resource.chunks.has(chunk_position):
-		push_warning("[VD ADDON][VoxelObject][%s]: Chunk does not exist: %s" % [name, chunk_position])
-		return
 
 	var size := vox_resource.chunk_size
-	var data: PackedByteArray = vox_resource.chunks[chunk_position]
-	if data.size() != size * size * size:
-		push_error("[VD ADDON][VoxelObject][%s]: Chunk %s has wrong data size." % [name, chunk_position])
-		return
+	var expected_bytes := size * size * size
+	var data: PackedByteArray
+
+	if vox_resource.chunks.has(chunk_position):
+		data = vox_resource.chunks[chunk_position]
+		if data.size() != expected_bytes:
+			push_error("[VD ADDON][VoxelObject][%s]: Chunk %s has wrong data size." % [name, chunk_position])
+			return
+	else:
+		data = PackedByteArray()
+		data.resize(expected_bytes)
 
 	var image := Image.create_from_data(size, size * size, false, Image.FORMAT_R8, data)
 	_voxel_texture.update_layer(image, _chunk_to_layer[chunk_position])
 
-	# Re-bind so the material is guaranteed to hold the updated texture.
 	_set_shader_param("voxel_chunks", _voxel_texture)
 
-	# The cached debug overlay no longer matches the voxel data.
 	_invalidate_debug()
 
 
@@ -542,10 +561,6 @@ var _debug_expansion := 0.005:
 	set(value):
 		_debug_expansion = maxf(value, 0.0)
 		_invalidate_debug()
-
-func set_debug(show_chunks: bool, show_collision: bool) -> void:
-	debug_show_chunks = show_chunks
-	debug_show_collision = show_collision
 
 
 # Shows or hides the overlays, building their meshes on first use.

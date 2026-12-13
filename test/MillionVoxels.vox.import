@@ -1,0 +1,16 @@
+[remap]
+
+importer="vox_object.voxel_destruction"
+type="VoxelResource"
+uid="uid://qdq3a5arfqj5"
+path="res://.godot/imported/MillionVoxels.vox-0fc8f5af00017429e3bed4e526ef703b.tres"
+
+[deps]
+
+source_file="res://test/MillionVoxels.vox"
+dest_files=["res://.godot/imported/MillionVoxels.vox-0fc8f5af00017429e3bed4e526ef703b.tres"]
+
+[params]
+
+Scale=0.1
+Chunk_Size=10
