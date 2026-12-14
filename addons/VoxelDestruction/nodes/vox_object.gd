@@ -5,7 +5,11 @@ class_name VoxObject
 @export var vox_resource: VoxResource:
 	set(value):
 		vox_resource = value
+		if _swapping_resource:
+			return
+		_owns_resource = false
 		if value:
+			_sync_materials()
 			_generate_gpu_data()
 		else:
 			_clear_gpu_data()
@@ -16,6 +20,25 @@ class_name VoxObject
 				_clear_collision()
 		_invalidate_debug()
 
+## One material per palette color.
+@export var materials: Dictionary[Color, VoxMaterial] = {}:
+	set(value):
+		materials = value
+		# A saved scene assigns this after vox_resource, so refresh here.
+		for mat: VoxMaterial in materials.values():
+			if mat and not mat.changed.is_connected(_update_palette_textures):
+				mat.changed.connect(_update_palette_textures)
+		_update_palette_textures()
+
+
+# Keeps existing materials, adds missing ones and drops unused colors.
+func _sync_materials() -> void:
+	var synced: Dictionary[Color, VoxMaterial] = {}
+	for color in vox_resource.color_pallet:
+		var mat: VoxMaterial = materials.get(color)
+		synced[color] = mat if mat else VoxMaterial.new()
+	materials = synced
+
 
 func _ready() -> void:
 	_apply_debug_visibility()
@@ -25,15 +48,92 @@ func _ready() -> void:
 
 
 #region DESTRUCTION
-func damage_chunk(chunk_index: Vector3i):
-	print("Damaging chunk! ", chunk_index)
-	vox_resource.chunks.erase(chunk_index)
+var _owns_resource := false
+var _swapping_resource := false
+
+
+func damage_chunk(chunk_index: Vector3i, weapon: VoxWeapon, global_hit_position: Vector3) -> void:
+	if vox_resource == null or not vox_resource.chunks.has(chunk_index):
+		return
+
+	var size: int = vox_resource.chunk_size
+
+	# Voxel id -> squared damage radius. -1 means this id can't be damaged.
+	var radius_sq := PackedFloat32Array()
+	radius_sq.resize(256)
+	radius_sq.fill(-1.0)
+	var max_radius := 0.0
+	var colors := vox_resource.color_pallet
+	for i in mini(colors.size(), 255):
+		var mat: VoxMaterial = materials.get(colors[i])
+		var radius: float = weapon.get_radius(mat.tier if mat else 3)
+		if radius > 0.0:
+			radius_sq[i + 1] = radius * radius
+			max_radius = maxf(max_radius, radius)
+	if max_radius <= 0.0:
+		return
+
+	# Hit position in this chunk's voxel coordinates.
+	var center := (to_local(global_hit_position) - _get_chunk_offset(chunk_index)) / vox_resource.voxel_scale
+	# World-space size of one voxel per axis, so node scale is respected.
+	var step := global_basis.get_scale().abs() * vox_resource.voxel_scale
+	var max_sq := max_radius * max_radius
+
+	# Voxel x is inside the sphere if its CENTER (x + 0.5) is.
+	var c := center - Vector3.ONE * 0.5
+	var reach := Vector3.ONE * max_radius / step
+	var lo := Vector3i((c - reach).ceil()).clampi(0, size)
+	var hi := Vector3i((c + reach).floor()).clampi(-1, size - 1)
+
+	var data: PackedByteArray = vox_resource.chunks[chunk_index]
+	var removed := 0
+
+	for z in range(lo.z, hi.z + 1):
+		var dz := (z - c.z) * step.z
+		for y in range(lo.y, hi.y + 1):
+			var dy := (y - c.y) * step.y
+			var yz_sq := dy * dy + dz * dz
+			if yz_sq > max_sq:
+				continue
+			# Only walk the part of this row that is inside the sphere.
+			var half := sqrt(max_sq - yz_sq) / step.x
+			var row := y * size + z * size * size
+			for x in range(maxi(lo.x, ceili(c.x - half)), mini(hi.x, floori(c.x + half)) + 1):
+				var id := data[row + x]
+				if id == 0:
+					continue
+				var dx := (x - c.x) * step.x
+				if dx * dx + yz_sq <= radius_sq[id]:
+					data[row + x] = 0
+					removed += 1
+
+	if removed == 0:
+		return
+
+	_make_resource_unique()
+	if data.count(0) == data.size():
+		vox_resource.chunks.erase(chunk_index)
+	else:
+		vox_resource.chunks[chunk_index] = data
 	_regenerate_chunk(chunk_index)
+
+
+# VoxResources are shared between instances, so copy before the first edit.
+func _make_resource_unique() -> void:
+	if _owns_resource:
+		return
+	var copy := vox_resource.duplicate() as VoxResource
+	copy.chunks = vox_resource.chunks.duplicate()
+	_swapping_resource = true # Skip the full rebuild in the setter.
+	vox_resource = copy
+	_swapping_resource = false
+	_owns_resource = true
 
 
 func _regenerate_chunk(chunk_index: Vector3i):
 	_regenerate_chunk_collision(chunk_index)
 	_update_gpu_chunk(chunk_index)
+	_invalidate_debug_chunk(chunk_index)
 #endregion
 
 
@@ -45,9 +145,11 @@ func _regenerate_chunk(chunk_index: Vector3i):
 ## the more things may be simplified.
 @export_range(1, 16, 1, "or_greater") var simplification_factor: int = 2:
 	set(value):
-		value = mini(value, vox_resource.chunk_size  / 4)
+		if vox_resource == null:
+			simplification_factor = value
+			return
 		var size: int = vox_resource.chunk_size
-		var factor := clampi(value, 1, maxi(size / 4, 1))
+		value = clampi(value, 1, maxi(size / 4, 1))
 		while size % value != 0:
 			value += 1 if value > simplification_factor else -1
 		simplification_factor = value
@@ -177,51 +279,30 @@ func _clear_collision() -> void:
 		_free_chunk_collision(chunk_pos)
 
 
-func _simplify_chunk(chunk: PackedByteArray, scale_factor: int) -> PackedByteArray:
-	if scale_factor < 2:
+func _simplify_chunk(chunk: PackedByteArray, factor: int) -> PackedByteArray:
+	if factor < 2:
 		return chunk
-	var target_size := vox_resource.chunk_size / scale_factor
+	var size: int = vox_resource.chunk_size
+	var target := size / factor
+	var counts := PackedInt32Array()
+	counts.resize(target * target * target)
+
+	# One pass over the source voxels, counting solids per cell.
+	var i := 0
+	for z in size:
+		for y in size:
+			var row := (y / factor) * target + (z / factor) * target * target
+			for x in size:
+				if chunk[i] != 0:
+					counts[row + x / factor] += 1
+				i += 1
+
+	# A cell is solid if ANY of it is filled.
 	var result := PackedByteArray()
-	result.resize(target_size * target_size * target_size)
-
-	for z in range(target_size):
-		for y in range(target_size):
-			for x in range(target_size):
-				var counts: Dictionary = {}
-				var solid_count := 0
-
-				# Sample source region
-				for sz in range(scale_factor):
-					for sy in range(scale_factor):
-						for sx in range(scale_factor):
-							var source_x := x * scale_factor + sx
-							var source_y := y * scale_factor + sy
-							var source_z := z * scale_factor + sz
-
-							var index: int = source_x + source_y * vox_resource.chunk_size + source_z * vox_resource.chunk_size * vox_resource.chunk_size
-							var id := chunk[index]
-
-							if id == 0:
-								continue
-
-							solid_count += 1
-							counts[id] = counts.get(id, 0) + 1
-
-				# Select dominant material
-				var result_id := 0
-				var best_count := 0
-
-				if solid_count * 2 > scale_factor * scale_factor * scale_factor:
-					for id in counts:
-						var count: int = counts[id]
-
-						if count > best_count:
-							best_count = count
-							result_id = id
-
-				var target_index := x + y * target_size + z * target_size * target_size
-				result[target_index] = result_id
-
+	result.resize(counts.size())
+	for j in counts.size():
+		if counts[j] > 0:
+			result[j] = 1
 	return result
 
 
@@ -325,8 +406,10 @@ var _chunk_to_layer: Dictionary[Vector3i, int] = {}
 var _chunk_index_texture: ImageTexture3D
 # Minimum chunk coordinate covered by the index texture.
 var _chunk_origin := Vector3i.ZERO
-# 256x1 color palette: texel N is the color of voxel id N.
+# 256x1 color palette: texel N is the color of voxel id N. Alpha = 1 - transparency.
 var _palette_texture: ImageTexture
+# 256x1 material palette: R = metallic, G = roughness, B = emission.
+var _material_texture: ImageTexture
 # ---------
 
 # Used to ensure that the mesh is unique
@@ -337,6 +420,7 @@ func _clear_gpu_data() -> void:
 	_voxel_texture = null
 	_chunk_index_texture = null
 	_palette_texture = null
+	_material_texture = null
 	_chunk_origin = Vector3i.ZERO
 	_chunk_to_layer.clear()
 	_remove_shader_params()
@@ -410,8 +494,6 @@ func _update_gpu_chunk(chunk_position: Vector3i) -> void:
 
 	_set_shader_param("voxel_chunks", _voxel_texture)
 
-	_invalidate_debug()
-
 
 # Builds the small 3D lookup texture that lets shaders find a chunk's layer,
 # then uploads it (and the rest of the voxel uniforms) to the material.
@@ -455,23 +537,36 @@ func _build_chunk_index() -> void:
 	_set_shader_param("chunk_index", _chunk_index_texture)
 	_set_shader_param("chunk_origin", _chunk_origin)
 	_set_shader_param("chunk_size", vox_resource.chunk_size)
-	_palette_texture = _build_palette_texture()
-	_set_shader_param("palette", _palette_texture)
+	_update_palette_textures()
 
 	_update_proxy_box(volume_size)
 
 
 # Voxel ids are stored as palette index + 1, see the importer, so id N lives at texel N.
-func _build_palette_texture() -> ImageTexture:
+func _update_palette_textures() -> void:
+	if vox_resource == null or _voxel_texture == null:
+		return
+
 	var colors := vox_resource.color_pallet
 	if colors.size() > 255:
 		push_warning("[VD ADDON][VoxelObject][%s]: Palette has %d colors, only 255 fit in a byte id." % [name, colors.size()])
-	var img := Image.create(256, 1, false, Image.FORMAT_RGBA8)
+
+	var color_img := Image.create(256, 1, false, Image.FORMAT_RGBA8)
+	# Float format so emission can exceed 1.
+	var mat_img := Image.create(256, 1, false, Image.FORMAT_RGBAF)
 	for i in mini(colors.size(), 255):
-		var c := colors[i]
-		c.a = 1.0
-		img.set_pixel(i + 1, 0, c)
-	return ImageTexture.create_from_image(img)
+		var color := colors[i]
+		var mat: VoxMaterial = materials.get(color)
+		if mat == null:
+			mat = VoxMaterial.new()
+		color.a = 1.0 - clampf(mat.transparency, 0.0, 1.0)
+		color_img.set_pixel(i + 1, 0, color)
+		mat_img.set_pixel(i + 1, 0, Color(mat.metallic, mat.roughness, mat.emission))
+
+	_palette_texture = ImageTexture.create_from_image(color_img)
+	_material_texture = ImageTexture.create_from_image(mat_img)
+	_set_shader_param("palette", _palette_texture)
+	_set_shader_param("material_palette", _material_texture)
 
 
 # Exact model size in voxels, Avoid padding caused by chunking.
@@ -502,15 +597,17 @@ func _update_proxy_box(volume_size: Vector3i) -> void:
 # Clears every voxel uniform on the material.
 # Expects material_override to be a ShaderMaterial with these uniforms:
 #   sampler2DArray voxel_chunks, sampler3D chunk_index, ivec3 chunk_origin, int chunk_size,
-#   ivec3 volume_size, vec3 volume_extent
+#   sampler2D palette, sampler2D material_palette, ivec3 volume_size, vec3 volume_extent
 func _remove_shader_params() -> void:
 	_set_shader_param("voxel_chunks", null)
 	_set_shader_param("chunk_index", null)
 	_set_shader_param("chunk_origin", Vector3i.ZERO)
 	_set_shader_param("chunk_size", 0)
 	_set_shader_param("palette", null)
+	_set_shader_param("material_palette", null)
 	_set_shader_param("volume_size", Vector3i.ZERO)
 	_set_shader_param("volume_extent", Vector3.ONE)
+
 
 func _ensure_unique_material() -> ShaderMaterial:
 	var mat := material_override as ShaderMaterial
@@ -533,6 +630,7 @@ func _set_shader_param(param: StringName, value: Variant) -> void:
 
 
 #region DEBUG
+#region DEBUG
 @export_group("Debug")
 ## Draws a colored wireframe around every chunk.
 @export var debug_show_chunks := false:
@@ -546,38 +644,43 @@ func _set_shader_param(param: StringName, value: Variant) -> void:
 		debug_show_collision = value
 		if is_node_ready():
 			_apply_debug_visibility()
-## See the wireframe through the [member VoxelObject].
+## See the wireframe over everything.
 @export var debug_xray := false:
 	set(value):
 		debug_xray = value
 		if _debug_material:
 			_debug_material.no_depth_test = value
 
-var _debug_chunks_node: MeshInstance3D
-var _debug_collision_node: MeshInstance3D
+# One overlay node per chunk, so an edit only rebuilds what it touched.
+var _debug_chunk_nodes: Dictionary[Vector3i, MeshInstance3D] = {}
+var _debug_collision_nodes: Dictionary[Vector3i, MeshInstance3D] = {}
 var _debug_material: StandardMaterial3D
 var _debug_invalidate_queued := false
+# Chunks waiting for a deferred rebuild. Used as a set.
+var _debug_dirty_chunks: Dictionary[Vector3i, bool] = {}
 var _debug_expansion := 0.005:
 	set(value):
 		_debug_expansion = maxf(value, 0.0)
 		_invalidate_debug()
 
 
-# Shows or hides the overlays, building their meshes on first use.
+# Builds enabled overlays that don't exist yet and frees disabled ones.
 func _apply_debug_visibility() -> void:
 	if vox_resource == null:
 		_free_debug_nodes()
 		return
 
-	if debug_show_chunks and _debug_chunks_node == null:
-		_debug_chunks_node = _make_debug_node("_VoxDebugChunks", _build_chunk_bounds_mesh())
-	if _debug_chunks_node:
-		_debug_chunks_node.visible = debug_show_chunks
+	if not debug_show_chunks:
+		_free_debug_set(_debug_chunk_nodes)
+	elif _debug_chunk_nodes.is_empty():
+		for chunk_pos: Vector3i in vox_resource.chunks.keys():
+			_add_debug_chunk_bounds(chunk_pos)
 
-	if debug_show_collision and _debug_collision_node == null:
-		_debug_collision_node = _make_debug_node("_VoxDebugCollision", _build_collision_boxes_mesh())
-	if _debug_collision_node:
-		_debug_collision_node.visible = debug_show_collision
+	if not debug_show_collision:
+		_free_debug_set(_debug_collision_nodes)
+	elif _debug_collision_nodes.is_empty():
+		for chunk_pos: Vector3i in vox_resource.chunks.keys():
+			_add_debug_collision(chunk_pos)
 
 
 func _invalidate_debug() -> void:
@@ -589,17 +692,56 @@ func _invalidate_debug() -> void:
 
 func _do_invalidate_debug() -> void:
 	_debug_invalidate_queued = false
+	_debug_dirty_chunks.clear()
 	_free_debug_nodes()
 	if is_node_ready():
 		_apply_debug_visibility()
 
 
+func _invalidate_debug_chunk(chunk_position: Vector3i) -> void:
+	if not (debug_show_chunks or debug_show_collision):
+		return
+	if _debug_dirty_chunks.is_empty():
+		_flush_debug_chunks.call_deferred()
+	_debug_dirty_chunks[chunk_position] = true
+
+
+func _flush_debug_chunks() -> void:
+	if vox_resource == null or not is_node_ready():
+		_debug_dirty_chunks.clear()
+		return
+
+	for chunk_pos: Vector3i in _debug_dirty_chunks:
+		var exists := vox_resource.chunks.has(chunk_pos)
+
+		# Bounds never change shape, they only disappear with their chunk.
+		if not exists:
+			_free_debug_node(_debug_chunk_nodes, chunk_pos)
+		elif debug_show_chunks and not _debug_chunk_nodes.has(chunk_pos):
+			_add_debug_chunk_bounds(chunk_pos)
+
+		_free_debug_node(_debug_collision_nodes, chunk_pos)
+		if exists and debug_show_collision:
+			_add_debug_collision(chunk_pos)
+
+	_debug_dirty_chunks.clear()
+
+
+func _free_debug_node(nodes: Dictionary[Vector3i, MeshInstance3D], chunk_position: Vector3i) -> void:
+	var node: MeshInstance3D = nodes.get(chunk_position)
+	if is_instance_valid(node):
+		node.queue_free()
+	nodes.erase(chunk_position)
+
+
+func _free_debug_set(nodes: Dictionary[Vector3i, MeshInstance3D]) -> void:
+	for chunk_pos: Vector3i in nodes.keys():
+		_free_debug_node(nodes, chunk_pos)
+
+
 func _free_debug_nodes() -> void:
-	for node in [_debug_chunks_node, _debug_collision_node]:
-		if is_instance_valid(node):
-			node.queue_free()
-	_debug_chunks_node = null
-	_debug_collision_node = null
+	_free_debug_set(_debug_chunk_nodes)
+	_free_debug_set(_debug_collision_nodes)
 
 
 func _get_debug_material() -> StandardMaterial3D:
@@ -607,13 +749,14 @@ func _get_debug_material() -> StandardMaterial3D:
 		_debug_material = StandardMaterial3D.new()
 		_debug_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		_debug_material.vertex_color_use_as_albedo = true
+		_debug_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_debug_material.render_priority = Material.RENDER_PRIORITY_MAX
 		_debug_material.no_depth_test = debug_xray
 	return _debug_material
 
 
-func _make_debug_node(node_name: String, debug_mesh: ArrayMesh) -> MeshInstance3D:
+func _make_debug_node(debug_mesh: ArrayMesh) -> MeshInstance3D:
 	var node := MeshInstance3D.new()
-	node.name = node_name
 	node.mesh = debug_mesh
 	node.material_override = _get_debug_material()
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -621,42 +764,37 @@ func _make_debug_node(node_name: String, debug_mesh: ArrayMesh) -> MeshInstance3
 	return node
 
 
-func _build_chunk_bounds_mesh() -> ArrayMesh:
+func _add_debug_chunk_bounds(chunk_position: Vector3i) -> void:
 	var verts := PackedVector3Array()
 	var colors := PackedColorArray()
 	# Pushed out twice as far as the collision boxes, see debug_expansion.
 	var expand := Vector3.ONE * vox_resource.voxel_scale * _debug_expansion * 2.0
 	var extent := Vector3.ONE * vox_resource.chunk_size * vox_resource.voxel_scale + expand * 2.0
 
-	for chunk_pos: Vector3i in vox_resource.chunks.keys():
-		_append_box_lines(verts, colors, _get_chunk_offset(chunk_pos) - expand, extent,
-			Color.from_hsv(_chunk_hue(chunk_pos), 0.9, 1.0))
-	return _lines_to_mesh(verts, colors)
+	_append_box_lines(verts, colors, _get_chunk_offset(chunk_position) - expand, extent,
+		Color.from_hsv(_chunk_hue(chunk_position), 0.9, 1.0))
+	_debug_chunk_nodes[chunk_position] = _make_debug_node(_lines_to_mesh(verts, colors))
 
 
-func _build_collision_boxes_mesh() -> ArrayMesh:
+func _add_debug_collision(chunk_position: Vector3i) -> void:
+	var data := _compute_chunk_collision(chunk_position)
+	if data.is_empty():
+		return
+
 	var verts := PackedVector3Array()
 	var colors := PackedColorArray()
-	var total_boxes := 0
 	var expand := Vector3.ONE * vox_resource.voxel_scale * _debug_expansion
+	var chunk_hue := _chunk_hue(chunk_position)
+	var boxes: PackedVector3Array = data.boxes
+	var cell_size: float = data.cell_size
 
-	for chunk_pos: Vector3i in vox_resource.chunks.keys():
-		var data := _compute_chunk_collision(chunk_pos)
-		if data.is_empty():
-			continue
+	for i in range(0, boxes.size(), 2):
+		var box_min: Vector3 = data.offset + boxes[i] * cell_size - expand
+		var box_size: Vector3 = boxes[i + 1] * cell_size + expand * 2.0
+		var hue := fposmod(chunk_hue + (i / 2) * 0.618034, 1.0)
+		_append_box_lines(verts, colors, box_min, box_size, Color.from_hsv(hue, 0.6, 1.0))
 
-		var chunk_hue := _chunk_hue(chunk_pos)
-		var boxes: PackedVector3Array = data.boxes
-		var cell_size: float = data.cell_size
-
-		for i in range(0, boxes.size(), 2):
-			var box_min: Vector3 = data.offset + boxes[i] * cell_size - expand
-			var box_size: Vector3 = boxes[i + 1] * cell_size + expand * 2.0
-			var hue := fposmod(chunk_hue + (i / 2) * 0.618034, 1.0)
-			_append_box_lines(verts, colors, box_min, box_size, Color.from_hsv(hue, 0.6, 1.0))
-			total_boxes += 1
-
-	return _lines_to_mesh(verts, colors)
+	_debug_collision_nodes[chunk_position] = _make_debug_node(_lines_to_mesh(verts, colors))
 
 
 func _chunk_hue(chunk_position: Vector3i) -> float:

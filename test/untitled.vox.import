@@ -1,0 +1,16 @@
+[remap]
+
+importer="vox_object.voxel_destruction"
+type="VoxelResource"
+uid="uid://ctrlfnhaysnln"
+path="res://.godot/imported/untitled.vox-d68caab4ae5e35c70f5b62bf7fefd2eb.tres"
+
+[deps]
+
+source_file="res://test/untitled.vox"
+dest_files=["res://.godot/imported/untitled.vox-d68caab4ae5e35c70f5b62bf7fefd2eb.tres"]
+
+[params]
+
+Scale=0.1
+Chunk_Size=16

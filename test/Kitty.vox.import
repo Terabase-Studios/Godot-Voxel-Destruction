@@ -12,5 +12,5 @@ dest_files=["res://.godot/imported/Kitty.vox-7e68a7251a1d84c30be0fc095b8eb437.tr
 
 [params]
 
-Scale=0.05
+Scale=0.1
 Chunk_Size=16

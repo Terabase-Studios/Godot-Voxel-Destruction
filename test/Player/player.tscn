@@ -1,0 +1,116 @@
+[gd_scene format=3 uid="uid://cdk6hwb4hi2wc"]
+
+[ext_resource type="Script" uid="uid://dyi37ehqm4dff" path="res://test/Player/player.gd" id="1_2f8j2"]
+[ext_resource type="Script" uid="uid://5511265f4urg" path="res://addons/VoxelDestruction/nodes/vox_damager.gd" id="2_e355e"]
+[ext_resource type="Script" uid="uid://dfdgibmgb6t81" path="res://addons/VoxelDestruction/resources/vox_weapon.gd" id="3_3oat5"]
+[ext_resource type="Texture2D" uid="uid://jufujpuvvl2c" path="res://test/Player/crosshair.png" id="3_wmlkp"]
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_3rsb5"]
+radius = 0.3
+height = 1.8
+
+[sub_resource type="CapsuleMesh" id="CapsuleMesh_60dfp"]
+radius = 0.3
+height = 1.8
+
+[sub_resource type="Resource" id="Resource_60dfp"]
+script = ExtResource("3_3oat5")
+radius_multiplier = 3.0
+extremely_soft = 0.18
+very_soft = 0.175
+soft = 0.17
+medium = 0.155
+hard = 0.07
+metadata/_custom_type_script = "uid://dfdgibmgb6t81"
+
+[node name="Player" type="CharacterBody3D" unique_id=1532079223]
+script = ExtResource("1_2f8j2")
+jump_height = 2.0
+
+[node name="CShape" type="CollisionShape3D" parent="." unique_id=1432789878]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 0)
+shape = SubResource("CapsuleShape3D_3rsb5")
+
+[node name="MeshInstance3D" type="MeshInstance3D" parent="." unique_id=1909647894]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.8988563, 0)
+mesh = SubResource("CapsuleMesh_60dfp")
+
+[node name="Camera" type="Camera3D" parent="." unique_id=897401530]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.7, 0)
+fov = 80.0
+
+[node name="VoxelDamager" type="Node3D" parent="Camera" unique_id=1072271822]
+unique_name_in_owner = true
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.7, 0)
+top_level = true
+script = ExtResource("2_e355e")
+weapon = SubResource("Resource_60dfp")
+debug_show_radiuses = true
+metadata/_custom_type_script = "uid://5511265f4urg"
+
+[node name="RayCast3D" type="RayCast3D" parent="Camera" unique_id=697674247]
+unique_name_in_owner = true
+transform = Transform3D(1, 0, 0, 0, -8.742279e-08, -1, 0, 1, -8.742279e-08, 0, 0, -0.050547577)
+visible = false
+target_position = Vector3(0, -100, 0)
+
+[node name="CanvasLayer" type="CanvasLayer" parent="." unique_id=1876926232]
+
+[node name="PanelContainer" type="PanelContainer" parent="CanvasLayer" unique_id=1716937924]
+anchors_preset = 3
+anchor_left = 1.0
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = -164.0
+offset_top = -124.0
+grow_horizontal = 0
+grow_vertical = 0
+
+[node name="MarginContainer" type="MarginContainer" parent="CanvasLayer/PanelContainer" unique_id=718281983]
+layout_mode = 2
+theme_override_constants/margin_left = 10
+theme_override_constants/margin_top = 10
+theme_override_constants/margin_right = 10
+theme_override_constants/margin_bottom = 10
+
+[node name="VBoxContainer" type="VBoxContainer" parent="CanvasLayer/PanelContainer/MarginContainer" unique_id=1511701023]
+layout_mode = 2
+
+[node name="Label2" type="Label" parent="CanvasLayer/PanelContainer/MarginContainer/VBoxContainer" unique_id=2075590802]
+layout_mode = 2
+text = "Move - wasd"
+
+[node name="Label5" type="Label" parent="CanvasLayer/PanelContainer/MarginContainer/VBoxContainer" unique_id=1194626961]
+layout_mode = 2
+text = "Look - Mouse"
+
+[node name="Label3" type="Label" parent="CanvasLayer/PanelContainer/MarginContainer/VBoxContainer" unique_id=1220699528]
+layout_mode = 2
+text = "Jump - Space"
+
+[node name="Label" type="Label" parent="CanvasLayer/PanelContainer/MarginContainer/VBoxContainer" unique_id=1772263662]
+layout_mode = 2
+text = "Fire -  Left Mouse"
+
+[node name="Label4" type="Label" parent="CanvasLayer/PanelContainer/MarginContainer/VBoxContainer" unique_id=2057473880]
+layout_mode = 2
+text = "Quit - Escape"
+
+[node name="Label6" type="Label" parent="CanvasLayer/PanelContainer/MarginContainer/VBoxContainer" unique_id=237690725]
+layout_mode = 2
+text = "Check Readme"
+
+[node name="TextureRect" type="TextureRect" parent="CanvasLayer" unique_id=1923221571]
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -24.0
+offset_top = -24.0
+offset_right = 24.0
+offset_bottom = 24.0
+grow_horizontal = 2
+grow_vertical = 2
+texture = ExtResource("3_wmlkp")

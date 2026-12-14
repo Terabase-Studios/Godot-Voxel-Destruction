@@ -170,27 +170,11 @@ func _import(source_file, save_path, options, r_platform_variants, r_gen_files) 
 		
 		elif chunk_id == "MATL":
 			var material_id := file.get_32()
-			var property_count := file.get_32()
-
-			var mat := Color(0, 0, 0, 0)
-
-			for i in range(property_count):
-				var key_len := file.get_32()
-				var key := file.get_buffer(key_len).get_string_from_ascii()
-
-				var val_len := file.get_32()
-				var val := file.get_buffer(val_len).get_string_from_ascii()
-
-				match key:
-					"_metal": mat.r = float(val)
-					"_rough": mat.g = float(val)
-					"_emit":  mat.b = float(val)
-					"_trans": mat.a = float(val)
-					"_ior": pass
-					"_d": pass
-					"_type": pass
-
-			materials[material_id] = mat
+			var props := {}
+			for p in range(file.get_32()):
+				var key := file.get_buffer(file.get_32()).get_string_from_ascii()
+				props[key] = file.get_buffer(file.get_32()).get_string_from_ascii()
+			materials[material_id] = props
 
 		else:
 			# Skip unknown or unused chunks
@@ -219,8 +203,6 @@ func _import(source_file, save_path, options, r_platform_variants, r_gen_files) 
 	color_pallet.sort_custom(func(a: Color, b: Color) -> bool: 
 		return a.h < b.h
 	)
-	for color in color_pallet:
-		resource.color_mat[color] = null
 	# We can't use sort_custom on packed arrays so we compact it here
 	resource.color_pallet = PackedColorArray(color_pallet).duplicate()
 	#endregion ----------
