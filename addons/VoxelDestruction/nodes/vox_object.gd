@@ -47,6 +47,16 @@ func _ready() -> void:
 	#_generate_collision()
 
 
+func _process(delta: float) -> void:
+	var camera := get_viewport().get_camera_3d()
+	if not camera.is_inside_tree():
+		pass
+	#if get_aabb().has_point(to_local(camera.global_position)):
+		#material_override.cull_mode = BaseMaterial3D.CULL_FRONT
+	#else:
+		#material_override.cul = BaseMaterial3D.CULL_BACK
+
+
 #region DESTRUCTION
 var _owns_resource := false
 var _swapping_resource := false
@@ -589,6 +599,7 @@ func _update_proxy_box(volume_size: Vector3i) -> void:
 	var box := BoxMesh.new()
 	box.size = extent
 	mesh = box
+	#extra_cull_margin = 16384.0
 
 	_set_shader_param("volume_size", volume_size)
 	_set_shader_param("volume_extent", extent)
@@ -629,7 +640,6 @@ func _set_shader_param(param: StringName, value: Variant) -> void:
 #endregion
 
 
-#region DEBUG
 #region DEBUG
 @export_group("Debug")
 ## Draws a colored wireframe around every chunk.
