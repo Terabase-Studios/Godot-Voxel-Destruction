@@ -6,7 +6,7 @@ var vox_importer
 
 
 func _enter_tree() -> void:
-	vox_importer = preload("other/vox_importer.gd").new()
+	vox_importer = preload("vox_importer.gd").new()
 	add_import_plugin(vox_importer, true)
 
 
