@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode cull_front, depth_draw_opaque;
+render_mode cull_front, blend_mix, depth_draw_opaque;
 
 const float EPSILON = 1.0 / 32768.0;
 const int MAX_STEPS = 2048;
@@ -14,6 +14,7 @@ uniform vec3 volume_extent = vec3(1.0);
 // ---------------------------------------
 
 uniform sampler2D palette : source_color, filter_nearest, repeat_disable;
+uniform sampler2D material_palette : filter_nearest, repeat_disable;
 
 varying vec3 proxy_local_pos;
 varying vec3 camera_local_pos;
@@ -165,14 +166,43 @@ void fragment() {
 	DDA dda;
 	dda_init(dda, volume_size, res_f, res_rec, ray_start, ray, ray_rec);
 
-	int voxel_id = 0;
+	float transmittance = 1.0;
+	float accumulated_alpha = 0.0;
+	vec3 accumulated_color = vec3(0.0);
+	vec3 accumulated_material = vec3(0.0);
 	vec3 hit_point = ray_start;
+	ivec3 hit_step_dir = ivec3(0);
+	bvec3 hit_mask = bvec3(false);
+	bool found_hit = false;
+	int previous_voxel_id = 0;
 
 	for (int i = 0; i < MAX_STEPS; i++) {
-		voxel_id = sample_voxel(dda.position, index_dim);
+		int voxel_id = sample_voxel(dda.position, index_dim);
 		if (voxel_id > 0) {
-			hit_point = dda_voxel_face_hit(dda, res_rec, i == 0);
-			break;
+			if (voxel_id != previous_voxel_id) {
+				vec4 voxel_color = texelFetch(palette, ivec2(voxel_id, 0), 0);
+				float voxel_alpha = clamp(voxel_color.a, 0.0, 1.0);
+				if (voxel_alpha > 0.0) {
+					if (!found_hit) {
+						hit_point = dda_voxel_face_hit(dda, res_rec, i == 0);
+						hit_step_dir = dda.step_dir;
+						hit_mask = dda.mask;
+						found_hit = true;
+					}
+					float contribution = transmittance * voxel_alpha;
+					vec3 voxel_material = texelFetch(material_palette, ivec2(voxel_id, 0), 0).rgb;
+					accumulated_color += voxel_color.rgb * contribution;
+					accumulated_material += voxel_material * contribution;
+					accumulated_alpha += contribution;
+					transmittance *= 1.0 - voxel_alpha;
+					if (transmittance < 0.01) {
+						break;
+					}
+				}
+			}
+			previous_voxel_id = voxel_id;
+		} else {
+			previous_voxel_id = 0;
 		}
 
 		if (dda_step(dda)) {
@@ -180,14 +210,18 @@ void fragment() {
 		}
 	}
 
-	if (voxel_id == 0) {
+	if (!found_hit || accumulated_alpha <= 0.0) {
 		discard;
 	}
 
-	ALBEDO = texelFetch(palette, ivec2(voxel_id, 0), 0).rgb;
-	ROUGHNESS = 0.85;
+	vec3 resolved_material = accumulated_material / accumulated_alpha;
+	ALBEDO = accumulated_color / accumulated_alpha;
+	ALPHA = accumulated_alpha;
+	METALLIC = resolved_material.r;
+	ROUGHNESS = resolved_material.g;
+	EMISSION = ALBEDO * resolved_material.b;
 
-	vec3 local_normal = -vec3(dda.step_dir) * vec3(dda.mask);
+	vec3 local_normal = -vec3(hit_step_dir) * vec3(hit_mask);
 	NORMAL = normalize(mat3(VIEW_MATRIX) * MODEL_NORMAL_MATRIX * local_normal);
 
 	vec3 hit_local = (hit_point - vec3(0.5)) * volume_extent;
