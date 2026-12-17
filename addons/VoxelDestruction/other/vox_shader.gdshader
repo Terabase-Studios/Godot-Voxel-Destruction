@@ -188,10 +188,12 @@ void fragment() {
 	ROUGHNESS = 0.85;
 
 	vec3 local_normal = -vec3(dda.step_dir) * vec3(dda.mask);
-	NORMAL = normalize((VIEW_MATRIX * MODEL_MATRIX * vec4(local_normal, 0.0)).xyz);
+	NORMAL = normalize(mat3(VIEW_MATRIX) * MODEL_NORMAL_MATRIX * local_normal);
 
 	vec3 hit_local = (hit_point - vec3(0.5)) * volume_extent;
 	vec3 hit_view = (VIEW_MATRIX * MODEL_MATRIX * vec4(hit_local, 1.0)).xyz;
+	LIGHT_VERTEX = hit_view;
+
 	vec4 hit_clip = PROJECTION_MATRIX * vec4(hit_view, 1.0);
 
 	float ndc_z = hit_clip.z / hit_clip.w;

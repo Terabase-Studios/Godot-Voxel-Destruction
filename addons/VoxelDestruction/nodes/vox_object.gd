@@ -30,6 +30,7 @@ var rendering_queue: Dictionary[Vector3i, bool]
 
 
 func _ready() -> void:
+	cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_apply_debug_visibility()
 	if Engine.is_editor_hint() or vox_resource == null:
 		return
