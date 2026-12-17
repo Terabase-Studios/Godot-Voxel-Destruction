@@ -1,4 +1,5 @@
 @tool
+@icon("vox_object.svg")
 extends MeshInstance3D
 class_name VoxObject
 
@@ -20,13 +21,12 @@ class_name VoxObject
 
 @export_storage var vox_cache: VoxCache
 
-# Keeps existing materials, adds missing ones and drops unused colors.
-func _sync_materials() -> void:
-	var synced: Dictionary[Color, VoxMaterial] = {}
-	for color in vox_resource.color_pallet:
-		var mat: VoxMaterial = materials.get(color)
-		synced[color] = mat if mat else VoxMaterial.new()
-	materials = synced
+
+#region QUEUES
+var damage_queue: Dictionary[Vector3i, Dictionary]
+var collision_queue: Dictionary[Vector3i, bool]
+var rendering_queue: Dictionary[Vector3i, bool]
+#endregion
 
 
 func _ready() -> void:
@@ -34,16 +34,6 @@ func _ready() -> void:
 	if Engine.is_editor_hint() or vox_resource == null:
 		return
 	_setup(vox_resource)
-
-
-func _process(delta: float) -> void:
-	var camera := get_viewport().get_camera_3d()
-	if not camera.is_inside_tree():
-		pass
-	#if get_aabb().has_point(to_local(camera.global_position)):
-		#material_override.cull_mode = BaseMaterial3D.CULL_FRONT
-	#else:
-		#material_override.cul = BaseMaterial3D.CULL_BACK
 
 
 func _setup(value: VoxResource):
@@ -75,13 +65,30 @@ func _setup(value: VoxResource):
 		else:
 			vox_cache = null
 
+# Keeps existing materials, adds missing ones and drops unused colors.
+func _sync_materials() -> void:
+	var synced: Dictionary[Color, VoxMaterial] = {}
+	for color in vox_resource.color_pallet:
+		var mat: VoxMaterial = materials.get(color)
+		synced[color] = mat if mat else VoxMaterial.new()
+	materials = synced
+
 
 #region DESTRUCTION
 var _owns_resource := false
 var _swapping_resource := false
 
 
-func damage_chunk(chunk_index: Vector3i, weapon: VoxWeapon, global_hit_position: Vector3) -> void:
+func queue_damage_chunk(chunk_index: Vector3i, weapon: VoxWeapon, global_hit_position: Vector3) -> void:
+	# Hit position in this chunk's voxel coordinates.
+	var center := (to_local(global_hit_position) - _get_chunk_offset(chunk_index)) / vox_resource.voxel_scale
+	damage_queue[chunk_index] = {
+		"weapon": weapon,
+		"center": center
+	}
+
+
+func _damage_chunk(chunk_index: Vector3i, weapon: VoxWeapon, center: Vector3) -> void:
 	if vox_resource == null or not vox_resource.chunks.has(chunk_index):
 		return
 
@@ -102,8 +109,7 @@ func damage_chunk(chunk_index: Vector3i, weapon: VoxWeapon, global_hit_position:
 	if max_radius <= 0.0:
 		return
 
-	# Hit position in this chunk's voxel coordinates.
-	var center := (to_local(global_hit_position) - _get_chunk_offset(chunk_index)) / vox_resource.voxel_scale
+
 	# World-space size of one voxel per axis, so node scale is respected.
 	var step := global_basis.get_scale().abs() * vox_resource.voxel_scale
 	var max_sq := max_radius * max_radius
@@ -144,7 +150,7 @@ func damage_chunk(chunk_index: Vector3i, weapon: VoxWeapon, global_hit_position:
 		vox_resource.chunks.erase(chunk_index)
 	else:
 		vox_resource.chunks[chunk_index] = data
-	_regenerate_chunk(chunk_index)
+	queue_chunk_regeneration(chunk_index)
 
 
 # VoxResources are shared between instances, so copy before the first edit.
@@ -178,11 +184,10 @@ func _unshare_voxel_texture() -> void:
 	_texture_shared = false
 	_set_shader_param("voxel_chunks", tex)
 
-
-func _regenerate_chunk(chunk_index: Vector3i):
-	_regenerate_chunk_collision(chunk_index)
-	_update_gpu_chunk(chunk_index)
-	_invalidate_debug_chunk(chunk_index)
+## Queue the regeneration of a chunk, run after updating vox_resource directly.
+func queue_chunk_regeneration(chunk_index: Vector3i):
+	collision_queue[chunk_index] = true
+	rendering_queue[chunk_index] = true
 #endregion
 
 
@@ -253,7 +258,7 @@ func _generate_collision() -> void:
 
 	_clear_collision()
 	for chunk_pos: Vector3i in vox_resource.chunks.keys():
-		_regenerate_chunk_collision(chunk_pos)
+		collision_queue[chunk_pos] = true
 
 
 # Largest usable factor <= simplification_factor that divides the chunk evenly.
@@ -919,3 +924,19 @@ func _append_box_lines(verts: PackedVector3Array, colors: PackedColorArray, box_
 			colors.append(color)
 			colors.append(color)
 #endregion DEBUG
+
+
+func _enter_tree() -> void:
+	if Engine.is_editor_hint():
+		return
+	var vs := get_node_or_null("/root/VoxServer")
+	if vs:
+		vs.vox_objects[self] = true
+
+
+func _exit_tree() -> void:
+	if Engine.is_editor_hint():
+		return
+	var vs := get_node_or_null("/root/VoxServer")
+	if vs:
+		vs.vox_objects.erase(self)

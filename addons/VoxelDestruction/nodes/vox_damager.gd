@@ -1,4 +1,5 @@
 @tool
+@icon("vox_damager.svg")
 extends Node3D
 class_name VoxDamager
 ## Damages any [VoxObject] within range of its [VoxWeapon]
@@ -56,8 +57,7 @@ func _hit_physics() -> void:
 
 	for vox: VoxObject in hit_chunks:
 		for chunk: Vector3i in hit_chunks[vox]:
-			vox.damage_chunk(chunk, weapon, global_position)
-
+			vox.queue_damage_chunk(chunk, weapon, global_position)
 
 
 #region Debug

@@ -17,6 +17,11 @@ compatibility/default_parent_skeleton_in_mesh_instance_3d=true
 config/name="voxel-destruction-addon"
 run/main_scene="uid://boppacyvsxea7"
 config/features=PackedStringArray("4.7", "GL Compatibility")
+run/max_fps=60
+
+[autoload]
+
+VoxServer="*uid://crk1581t3ynaf"
 
 [debug]
 

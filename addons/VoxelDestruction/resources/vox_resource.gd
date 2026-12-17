@@ -1,3 +1,4 @@
+@icon("vox_resource.svg")
 extends Resource
 class_name VoxResource
 
