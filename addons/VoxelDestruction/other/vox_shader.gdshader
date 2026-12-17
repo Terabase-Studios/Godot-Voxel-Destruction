@@ -30,16 +30,8 @@ struct DDA {
 	bvec3 mask;
 };
 
-float safe_component(float v) {
-	if (abs(v) < EPSILON) {
-		return v < 0.0 ? -EPSILON : EPSILON;
-	}
-	return v;
-}
-
 // Returns the voxel-array layer for a chunk, or -1 if the chunk is empty/out-of-bounds.
-int get_chunk_layer(ivec3 voxel, ivec3 index_dim) {
-	ivec3 chunk = voxel / chunk_size;
+int get_chunk_layer(ivec3 chunk, ivec3 index_dim) {
 	ivec3 index_pos = chunk - chunk_origin;
 	if (any(lessThan(index_pos, ivec3(0))) || any(greaterThanEqual(index_pos, index_dim))) {
 		return -1;
@@ -161,25 +153,21 @@ vec3 dda_voxel_face_hit(
 }
 
 void vertex() {
-	proxy_local_pos = VERTEX;
+	proxy_local_pos = VERTEX / volume_extent + vec3(0.5);
 	vec3 camera_world = INV_VIEW_MATRIX[3].xyz;
-	camera_local_pos = (inverse(MODEL_MATRIX) * vec4(camera_world, 1.0)).xyz;
+	vec3 camera_local = (inverse(MODEL_MATRIX) * vec4(camera_world, 1.0)).xyz;
+	camera_local_pos = camera_local / volume_extent + vec3(0.5);
 }
 
 void fragment() {
-	vec3 exit_pos = proxy_local_pos / volume_extent + vec3(0.5);
-	vec3 origin = camera_local_pos / volume_extent + vec3(0.5);
+	vec3 exit_pos = proxy_local_pos;
+	vec3 origin = camera_local_pos;
 
 	vec3 ray = normalize(exit_pos - origin);
-	vec3 safe_ray = vec3(
-		safe_component(ray.x),
-		safe_component(ray.y),
-		safe_component(ray.z)
-	);
-	vec3 ray_rec = 1.0 / safe_ray;
+	vec3 inv_dir = 1.0 / ray;
+	vec3 ray_rec = clamp(inv_dir, vec3(-1.0 / EPSILON), vec3(1.0 / EPSILON));
 
 	// Slab intersection with [0, 1]^3.
-	vec3 inv_dir = 1.0 / ray;
 	vec3 t0 = -origin * inv_dir;
 	vec3 t1 = (vec3(1.0) - origin) * inv_dir;
 	vec3 tmin = min(t0, t1);
@@ -206,59 +194,66 @@ void fragment() {
 	ivec3 cached_chunk = ivec3(-1);
 	int cached_layer = -1;
 	bool at_segment_start = true;
+	ivec3 voxel_chunk = dda.position / chunk_size;
+	ivec3 local_voxel = dda.position - voxel_chunk * chunk_size;
 
 	for (int i = 0; i < MAX_STEPS; i++) {
-		ivec3 voxel_chunk = dda.position / chunk_size;
 		if (any(notEqual(voxel_chunk, cached_chunk))) {
 			cached_chunk = voxel_chunk;
-			cached_layer = get_chunk_layer(dda.position, index_dim);
+			cached_layer = get_chunk_layer(voxel_chunk, index_dim);
 		}
 		if (cached_layer < 0) {
 			if (!jump_empty_chunk(dda, voxel_chunk, ray_start, ray, ray_rec, res_f, res_rec)) {
 				break;
 			}
+			voxel_chunk = dda.position / chunk_size;
+			local_voxel = dda.position - voxel_chunk * chunk_size;
 			cached_chunk = ivec3(-1);
 			previous_voxel_id = 0;
 			at_segment_start = true;
 			continue;
 		}
 
-		ivec3 local_voxel = dda.position - voxel_chunk * chunk_size;
 		int voxel_id = sample_voxel(local_voxel, cached_layer);
-		if (voxel_id > 0) {
-			if (voxel_id != previous_voxel_id) {
-				vec4 voxel_color = texelFetch(palette, ivec2(voxel_id, 0), 0);
-				float voxel_alpha = clamp(voxel_color.a, 0.0, 1.0);
-				if (voxel_alpha > 0.0) {
-					if (!found_hit) {
-						hit_point = dda_voxel_face_hit(dda, res_rec, at_segment_start);
-						hit_step_dir = dda.step_dir;
-						hit_mask = dda.mask;
-						found_hit = true;
-					}
-					float contribution = transmittance * voxel_alpha;
-					vec3 voxel_material = texelFetch(material_palette, ivec2(voxel_id, 0), 0).rgb;
-					accumulated_color += voxel_color.rgb * contribution;
-					accumulated_material += voxel_material * contribution;
-					accumulated_alpha += contribution;
-					transmittance *= 1.0 - voxel_alpha;
-					if (transmittance < 0.01) {
-						break;
-					}
+		bool new_material_run = voxel_id != previous_voxel_id;
+		previous_voxel_id = voxel_id;
+		if (new_material_run) {
+			vec4 voxel_color = texelFetch(palette, ivec2(voxel_id, 0), 0);
+			float voxel_alpha = clamp(voxel_color.a, 0.0, 1.0);
+			if (voxel_alpha > 0.0) {
+				if (!found_hit) {
+					hit_point = dda_voxel_face_hit(dda, res_rec, at_segment_start);
+					hit_step_dir = dda.step_dir;
+					hit_mask = dda.mask;
+					found_hit = true;
+				}
+				float contribution = transmittance * voxel_alpha;
+				vec3 voxel_material = texelFetch(material_palette, ivec2(voxel_id, 0), 0).rgb;
+				accumulated_color += voxel_color.rgb * contribution;
+				accumulated_material += voxel_material * contribution;
+				accumulated_alpha += contribution;
+				transmittance *= 1.0 - voxel_alpha;
+				if (transmittance < 0.01) {
+					break;
 				}
 			}
-			previous_voxel_id = voxel_id;
-		} else {
-			previous_voxel_id = 0;
 		}
 
 		if (dda_step(dda)) {
 			break;
 		}
+		ivec3 voxel_delta = dda.step_dir * ivec3(dda.mask);
+		local_voxel += voxel_delta;
+		ivec3 crossed_low = ivec3(lessThan(local_voxel, ivec3(0)));
+		ivec3 crossed_high = ivec3(greaterThanEqual(local_voxel, ivec3(chunk_size)));
+		voxel_chunk += crossed_high - crossed_low;
+		local_voxel += crossed_low * chunk_size - crossed_high * chunk_size;
 		at_segment_start = false;
 	}
 
 	if (!found_hit || accumulated_alpha <= 0.0) {
+		ALBEDO = vec3(0.0);
+		ALPHA = 0.0;
 		discard;
 	}
 
