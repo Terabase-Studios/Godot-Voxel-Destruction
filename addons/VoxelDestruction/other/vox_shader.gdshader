@@ -37,26 +37,19 @@ float safe_component(float v) {
 	return v;
 }
 
-// Returns voxel id (1-255), or 0 if empty/out-of-bounds.
-// `index_dim` is passed in so textureSize() is not called every step.
-int sample_voxel(ivec3 voxel, ivec3 index_dim) {
-	if (any(lessThan(voxel, ivec3(0))) || any(greaterThanEqual(voxel, volume_size))) {
-		return 0;
-	}
-
+// Returns the voxel-array layer for a chunk, or -1 if the chunk is empty/out-of-bounds.
+int get_chunk_layer(ivec3 voxel, ivec3 index_dim) {
 	ivec3 chunk = voxel / chunk_size;
-	ivec3 local = voxel - chunk * chunk_size;
-
 	ivec3 index_pos = chunk - chunk_origin;
 	if (any(lessThan(index_pos, ivec3(0))) || any(greaterThanEqual(index_pos, index_dim))) {
-		return 0;
+		return -1;
 	}
 
-	int layer = int(texelFetch(chunk_index, index_pos, 0).r + 0.5) - 1;
-	if (layer < 0) {
-		return 0;
-	}
+	return int(texelFetch(chunk_index, index_pos, 0).r + 0.5) - 1;
+}
 
+// Reads a voxel after its local coordinates and chunk layer have been resolved.
+int sample_voxel(ivec3 local, int layer) {
 	ivec3 texel = ivec3(local.x, local.y + local.z * chunk_size, layer);
 	return int(texelFetch(voxel_chunks, texel, 0).r * 255.0 + 0.5);
 }
@@ -86,6 +79,41 @@ void dda_init(
 
 	vec3 v = abs(entry - vec3(0.5));
 	dda.mask = greaterThanEqual(v, max(v.yzx, v.zxy));
+}
+
+// Reinitialize the voxel DDA just inside the next chunk boundary. This lets empty
+// chunks cost one index lookup instead of one voxel-array lookup per voxel.
+bool jump_empty_chunk(
+	inout DDA dda,
+	ivec3 chunk,
+	vec3 ray_start,
+	vec3 ray,
+	vec3 ray_rec,
+	vec3 res_f,
+	vec3 res_rec
+) {
+	ivec3 positive = ivec3(greaterThan(dda.step_dir, ivec3(0)));
+	ivec3 boundary_voxel = min((chunk + positive) * chunk_size, volume_size);
+	vec3 boundary = vec3(boundary_voxel) / res_f;
+	vec3 t_axis = vec3(1e20);
+	for (int axis = 0; axis < 3; axis++) {
+		if (dda.step_dir[axis] != 0) {
+			t_axis[axis] = (boundary[axis] - ray_start[axis]) / ray[axis];
+		}
+	}
+	float t_exit = min(t_axis.x, min(t_axis.y, t_axis.z));
+	if (t_exit < 0.0 || t_exit > 1e19) {
+		return false;
+	}
+
+	float epsilon_t = EPSILON / max(max(abs(ray.x), abs(ray.y)), max(abs(ray.z), EPSILON));
+	vec3 next_entry = ray_start + ray * (t_exit + epsilon_t);
+	if (any(lessThan(next_entry, vec3(0.0))) || any(greaterThanEqual(next_entry, vec3(1.0)))) {
+		return false;
+	}
+	dda_init(dda, volume_size, res_f, res_rec, next_entry, ray, ray_rec);
+	dda.mask = lessThanEqual(abs(t_axis - vec3(t_exit)), vec3(EPSILON));
+	return true;
 }
 
 bool dda_step(inout DDA dda) {
@@ -175,16 +203,35 @@ void fragment() {
 	bvec3 hit_mask = bvec3(false);
 	bool found_hit = false;
 	int previous_voxel_id = 0;
+	ivec3 cached_chunk = ivec3(-1);
+	int cached_layer = -1;
+	bool at_segment_start = true;
 
 	for (int i = 0; i < MAX_STEPS; i++) {
-		int voxel_id = sample_voxel(dda.position, index_dim);
+		ivec3 voxel_chunk = dda.position / chunk_size;
+		if (any(notEqual(voxel_chunk, cached_chunk))) {
+			cached_chunk = voxel_chunk;
+			cached_layer = get_chunk_layer(dda.position, index_dim);
+		}
+		if (cached_layer < 0) {
+			if (!jump_empty_chunk(dda, voxel_chunk, ray_start, ray, ray_rec, res_f, res_rec)) {
+				break;
+			}
+			cached_chunk = ivec3(-1);
+			previous_voxel_id = 0;
+			at_segment_start = true;
+			continue;
+		}
+
+		ivec3 local_voxel = dda.position - voxel_chunk * chunk_size;
+		int voxel_id = sample_voxel(local_voxel, cached_layer);
 		if (voxel_id > 0) {
 			if (voxel_id != previous_voxel_id) {
 				vec4 voxel_color = texelFetch(palette, ivec2(voxel_id, 0), 0);
 				float voxel_alpha = clamp(voxel_color.a, 0.0, 1.0);
 				if (voxel_alpha > 0.0) {
 					if (!found_hit) {
-						hit_point = dda_voxel_face_hit(dda, res_rec, i == 0);
+						hit_point = dda_voxel_face_hit(dda, res_rec, at_segment_start);
 						hit_step_dir = dda.step_dir;
 						hit_mask = dda.mask;
 						found_hit = true;
@@ -208,6 +255,7 @@ void fragment() {
 		if (dda_step(dda)) {
 			break;
 		}
+		at_segment_start = false;
 	}
 
 	if (!found_hit || accumulated_alpha <= 0.0) {
