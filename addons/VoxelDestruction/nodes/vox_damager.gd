@@ -3,29 +3,15 @@ extends Node3D
 class_name VoxDamager
 ## Damages any [VoxObject] within range of its [VoxWeapon]
 
-# Index 0 is tier 1 (purple), index 6 is tier 7 (red)
-const DEBUG_COLORS: Array[Color] = [
-	Color.PURPLE, Color.INDIGO, Color.BLUE, Color.GREEN,
-	Color.YELLOW, Color.ORANGE, Color.RED,
-]
-
-@export var weapon: VoxWeapon ## Dictates how each material tier is damaged
+@export var weapon: VoxWeapon: ## Dictates how each material tier is damaged
+	set(value):
+		if weapon and weapon.changed.is_connected(_update_debug_visibility):
+			weapon.changed.disconnect(_update_debug_visibility)
+		value.changed.connect(_update_debug_visibility)
+		weapon = value
 @export_flags_3d_physics var collision_mask := 1 ## Physics layers that can be damaged
-## Shows the damage radius of each tier
-@export var debug_show_radiuses := false
-## See the wireframe over everything.
-@export var debug_xray := false
 
-var _debug_mesh: MeshInstance3D
 var _hit_pending := false
-
-
-func _process(_delta: float) -> void:
-	if _debug_mesh:
-		_debug_mesh.visible = debug_show_radiuses
-
-	if debug_show_radiuses:
-		_draw_debug()
 
 
 func hit() -> void:
@@ -73,23 +59,76 @@ func _hit_physics() -> void:
 			vox.damage_chunk(chunk, weapon, global_position)
 
 
+
+#region Debug
+# Index 0 is tier 1 (purple), index 6 is tier 7 (red)
+const DEBUG_COLORS: Array[Color] = [
+	Color.PURPLE, Color.INDIGO, Color.BLUE, Color.GREEN,
+	Color.YELLOW, Color.ORANGE, Color.RED,
+]
+
+## Shows the damage radius of each tier
+@export var debug_show_radiuses := false:
+	set(value):
+		debug_show_radiuses = value
+		_update_debug_visibility()
+
+## See the wireframe over everything.
+@export var debug_xray := false:
+	set(value):
+		debug_xray = value
+		_update_debug_material()
+
+var _debug_mesh: MeshInstance3D
+
+
+func _ready() -> void:
+	call_deferred("_update_debug_visibility")
+	if weapon and not weapon.changed.is_connected(_update_debug_visibility):
+		weapon.changed.connect(_update_debug_visibility)
+
+
+
+func _process(_delta: float) -> void:
+	# Only update position, never rebuild geometry.
+	if _debug_mesh and debug_show_radiuses:
+		_debug_mesh.global_position = global_position
+
+
+func _update_debug_visibility() -> void:
+	if not is_inside_tree():
+		return
+
+	if debug_show_radiuses:
+		_draw_debug()
+
+	if _debug_mesh:
+		_debug_mesh.visible = debug_show_radiuses
+
+
+func _update_debug_material() -> void:
+	if not _debug_mesh:
+		return
+
+	var material := _debug_mesh.material_override as StandardMaterial3D
+	material.no_depth_test = debug_xray
+
+
 func _draw_debug() -> void:
 	if not _debug_mesh:
 		var material := StandardMaterial3D.new()
 		material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		material.vertex_color_use_as_albedo = true
+		material.no_depth_test = debug_xray
 
 		_debug_mesh = MeshInstance3D.new()
 		_debug_mesh.mesh = ImmediateMesh.new()
 		_debug_mesh.material_override = material
-		_debug_mesh.top_level = true # Ignore the parent's scale
+		_debug_mesh.top_level = true
 		add_child(_debug_mesh, false, Node.INTERNAL_MODE_BACK)
 
-	_debug_mesh.global_transform = Transform3D(Basis.IDENTITY, global_position)
-
-	# Runs on every redraw, so toggling xray takes effect immediately
-	var debug_material := _debug_mesh.material_override as StandardMaterial3D
-	debug_material.no_depth_test = debug_xray
+	_debug_mesh.visible = debug_show_radiuses
+	_debug_mesh.global_position = global_position
 
 	var mesh := _debug_mesh.mesh as ImmediateMesh
 	mesh.clear_surfaces()
@@ -118,3 +157,4 @@ func _draw_debug() -> void:
 				mesh.surface_add_vertex(point * radius)
 
 	mesh.surface_end()
+#endregion

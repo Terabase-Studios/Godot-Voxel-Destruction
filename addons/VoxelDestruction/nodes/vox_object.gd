@@ -5,20 +5,8 @@ class_name VoxObject
 @export var vox_resource: VoxResource:
 	set(value):
 		vox_resource = value
-		if _swapping_resource:
-			return
-		_owns_resource = false
-		if value:
-			_sync_materials()
-			_generate_gpu_data()
-		else:
-			_clear_gpu_data()
-		if not Engine.is_editor_hint():
-			if value:
-				_generate_collision()
-			else:
-				_clear_collision()
-		_invalidate_debug()
+		if Engine.is_editor_hint():
+			call_deferred("_setup", vox_resource)
 
 ## One material per palette color.
 @export var materials: Dictionary[Color, VoxMaterial] = {}:
@@ -30,6 +18,7 @@ class_name VoxObject
 				mat.changed.connect(_update_palette_textures)
 		_update_palette_textures()
 
+@export_storage var vox_cache: VoxCache
 
 # Keeps existing materials, adds missing ones and drops unused colors.
 func _sync_materials() -> void:
@@ -44,7 +33,7 @@ func _ready() -> void:
 	_apply_debug_visibility()
 	if Engine.is_editor_hint() or vox_resource == null:
 		return
-	#_generate_collision()
+	_setup(vox_resource)
 
 
 func _process(delta: float) -> void:
@@ -55,6 +44,36 @@ func _process(delta: float) -> void:
 		#material_override.cull_mode = BaseMaterial3D.CULL_FRONT
 	#else:
 		#material_override.cul = BaseMaterial3D.CULL_BACK
+
+
+func _setup(value: VoxResource):
+	if _swapping_resource:
+		return
+	_owns_resource = false
+	# This stuff ALWAYS happens
+	if value:
+		_sync_materials()
+		_generate_gpu_data(true if Engine.is_editor_hint() else false)
+	else:
+		_clear_gpu_data()
+	_invalidate_debug()
+	# This stuff ONLY happens DURING RUNTIME
+	if not Engine.is_editor_hint():
+		if not is_instance_valid(vox_cache):
+			push_warning("[VD ADDON][VoxelObject][%s]: No VoxCache found! Instantiation time greatly increased." % name)
+		if value:
+			_generate_collision()
+		else:
+			_clear_collision()
+	# This stuff ONLY happens if IN the editor
+	else:
+		if value:
+			vox_cache = VoxCache.new()
+			vox_cache.voxel_texture = _voxel_texture
+			vox_cache.chunk_index_texture = _chunk_index_texture
+			_cache_collision()
+		else:
+			vox_cache = null
 
 
 #region DESTRUCTION
@@ -138,6 +157,26 @@ func _make_resource_unique() -> void:
 	vox_resource = copy
 	_swapping_resource = false
 	_owns_resource = true
+	_unshare_voxel_texture()
+
+
+# The cached voxel texture is shared between instances, so give this one a private copy.
+# Runs once, on the first edit. Nothing has been modified yet, so every chunk that has
+# a layer still exists in vox_resource.chunks.
+func _unshare_voxel_texture() -> void:
+	if not _texture_shared:
+		return
+	var size := vox_resource.chunk_size
+	var images: Array[Image] = []
+	images.resize(_chunk_to_layer.size())
+	for chunk_position: Vector3i in _chunk_to_layer:
+		images[_chunk_to_layer[chunk_position]] = Image.create_from_data(size, size * size, false, Image.FORMAT_R8, vox_resource.chunks[chunk_position])
+	var tex := Texture2DArray.new()
+	if tex.create_from_images(images) != OK:
+		return
+	_voxel_texture = tex
+	_texture_shared = false
+	_set_shader_param("voxel_chunks", tex)
 
 
 func _regenerate_chunk(chunk_index: Vector3i):
@@ -166,6 +205,8 @@ func _regenerate_chunk(chunk_index: Vector3i):
 		_invalidate_debug()
 		if not Engine.is_editor_hint():
 			_generate_collision()
+		else:
+			_cache_collision()
 
 @export_flags_3d_physics var collision_layer: int = 1 ## See [member CollisionObject3D.collision_layer].
 @export_flags_3d_physics var collision_mask: int = 1 ## See [member CollisionObject3D.collision_mask].
@@ -191,6 +232,18 @@ func _notification(what: int) -> void:
 				PhysicsServer3D.body_set_state(body, PhysicsServer3D.BODY_STATE_TRANSFORM, global_transform)
 		NOTIFICATION_PREDELETE:
 			_clear_collision()
+
+
+func _cache_collision():
+	if vox_resource == null:
+		push_error("[VD ADDON][VoxelObject][%s]: No VoxResource provided." % name)
+		return
+
+	for chunk_pos: Vector3i in vox_resource.chunks.keys():
+		var data := _compute_chunk_collision(chunk_pos)
+		if data.is_empty():
+			continue
+		vox_cache.collision_data[chunk_pos] = data
 
 
 func _generate_collision() -> void:
@@ -240,7 +293,14 @@ func _compute_chunk_collision(chunk_position: Vector3i) -> Dictionary:
 
 func _regenerate_chunk_collision(chunk_position: Vector3i) -> void:
 	_free_chunk_collision(chunk_position)
-	var data := _compute_chunk_collision(chunk_position)
+	# A damaged instance (_owns_resource) has diverged from the baked data, so it never uses it.
+	var use_cache := not Engine.is_editor_hint() and not disable_cache and not _owns_resource \
+		and is_instance_valid(vox_cache) and vox_cache.collision_data.has(chunk_position)
+	# Baked boxes are only valid for the simplification factor they were built with.
+	if use_cache and not is_equal_approx(vox_cache.collision_data[chunk_position].cell_size, vox_resource.voxel_scale * _get_effective_factor()):
+		use_cache = false
+	var data := _compute_chunk_collision(chunk_position) if not use_cache else vox_cache.collision_data[chunk_position]
+
 	if data.is_empty():
 		return
 	_generate_chunk_collisions(chunk_position, data.boxes, data.cell_size, data.offset)
@@ -422,6 +482,9 @@ var _palette_texture: ImageTexture
 var _material_texture: ImageTexture
 # ---------
 
+# True while _voxel_texture is the cached one shared with other instances.
+var _texture_shared := false
+
 # Used to ensure that the mesh is unique
 var _owned_material: ShaderMaterial
 
@@ -433,12 +496,14 @@ func _clear_gpu_data() -> void:
 	_material_texture = null
 	_chunk_origin = Vector3i.ZERO
 	_chunk_to_layer.clear()
+	_texture_shared = false
 	_remove_shader_params()
 
 
 # Regenerates all GPU textures from the VoxResource (CPU -> GPU).
-func _generate_gpu_data() -> void:
-	_clear_gpu_data()
+func _generate_gpu_data(clear_old := true) -> void:
+	if clear_old:
+		_clear_gpu_data()
 
 	if vox_resource == null:
 		push_error("[VD ADDON][VoxelObject][%s]: No VoxResource provided." % name)
@@ -455,23 +520,33 @@ func _generate_gpu_data() -> void:
 		push_error("[VD ADDON][VoxelObject][%s]: %d chunks exceeds the %d layer limit. Re-import with a larger chunk size." % [name, vox_resource.chunks.size(), _MAX_CHUNK_LAYERS])
 		return
 
+	# In game, reuse the texture baked in the editor.
+	var use_cache := not Engine.is_editor_hint() and not disable_cache \
+		and is_instance_valid(vox_cache) and vox_cache.voxel_texture != null
+
 	for chunk_position: Vector3i in vox_resource.chunks.keys():
 		var data: PackedByteArray = vox_resource.chunks[chunk_position]
 		if data.size() != expected_bytes:
 			push_error("[VD ADDON][VoxelObject][%s]: Chunk %s has %d bytes, expected %d." % [name, chunk_position, data.size(), expected_bytes])
 			continue
-		images.append(Image.create_from_data(size, size * size, false, Image.FORMAT_R8, data))
-		_chunk_to_layer[chunk_position] = images.size() - 1
+		if not use_cache:
+			images.append(Image.create_from_data(size, size * size, false, Image.FORMAT_R8, data))
+		# Layer = position in the dictionary, so it is identical in the editor and in game.
+		_chunk_to_layer[chunk_position] = _chunk_to_layer.size()
 
-	if images.is_empty():
+	if _chunk_to_layer.is_empty():
 		return
 
-	var tex := Texture2DArray.new()
-	if tex.create_from_images(images) != OK:
-		push_error("[VD ADDON][VoxelObject][%s]: Failed to create GPU texture array." % name)
-		_chunk_to_layer.clear()
-		return
-	_voxel_texture = tex
+	if use_cache:
+		_voxel_texture = vox_cache.voxel_texture
+		_texture_shared = true
+	else:
+		var tex := Texture2DArray.new()
+		if tex.create_from_images(images) != OK:
+			push_error("[VD ADDON][VoxelObject][%s]: Failed to create GPU texture array." % name)
+			_chunk_to_layer.clear()
+			return
+		_voxel_texture = tex
 
 	# Builds the index texture and binds every shader uniform.
 	_build_chunk_index()
@@ -526,22 +601,28 @@ func _build_chunk_index() -> void:
 	# never changes the proxy box, the bounds, or where the model sits.
 	var volume_size := _get_volume_size(max_c)
 
-	var slices: Array[Image] = []
-	for z in dims.z:
-		var img := Image.create(dims.x, dims.y, false, Image.FORMAT_RF)
-		for y in dims.y:
-			for x in dims.x:
-				var layer: int = _chunk_to_layer.get(min_c + Vector3i(x, y, z), -1)
-				img.set_pixel(x, y, Color(layer + 1, 0, 0))
-		slices.append(img)
+	# Never mutated at runtime, so the baked texture can be shared as is.
+	# Only trusted when the voxel texture came from the same bake.
+	var cached: ImageTexture3D = vox_cache.chunk_index_texture if _texture_shared else null
+	if cached != null and cached.get_width() == dims.x and cached.get_height() == dims.y and cached.get_depth() == dims.z:
+		_chunk_index_texture = cached
+	else:
+		var slices: Array[Image] = []
+		for z in dims.z:
+			var img := Image.create(dims.x, dims.y, false, Image.FORMAT_RF)
+			for y in dims.y:
+				for x in dims.x:
+					var layer: int = _chunk_to_layer.get(min_c + Vector3i(x, y, z), -1)
+					img.set_pixel(x, y, Color(layer + 1, 0, 0))
+			slices.append(img)
 
-	var tex := ImageTexture3D.new()
-	if tex.create(Image.FORMAT_RF, dims.x, dims.y, dims.z, false, slices) != OK:
-		push_error("[VD ADDON][VoxelObject][%s]: Failed to create chunk index texture." % name)
-		_chunk_index_texture = null
-		_remove_shader_params()
-		return
-	_chunk_index_texture = tex
+		var tex := ImageTexture3D.new()
+		if tex.create(Image.FORMAT_RF, dims.x, dims.y, dims.z, false, slices) != OK:
+			push_error("[VD ADDON][VoxelObject][%s]: Failed to create chunk index texture." % name)
+			_chunk_index_texture = null
+			_remove_shader_params()
+			return
+		_chunk_index_texture = tex
 
 	_set_shader_param("voxel_chunks", _voxel_texture)
 	_set_shader_param("chunk_index", _chunk_index_texture)
@@ -642,6 +723,7 @@ func _set_shader_param(param: StringName, value: Variant) -> void:
 
 #region DEBUG
 @export_group("Debug")
+@export var disable_cache := false ## Disable cache for debugging purposes
 ## Draws a colored wireframe around every chunk.
 @export var debug_show_chunks := false:
 	set(value):
