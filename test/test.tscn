@@ -14257,7 +14257,13 @@ chunk_index_texture = SubResource("ImageTexture3D_hsape")
 [sub_resource type="SphereMesh" id="SphereMesh_60dfp"]
 
 [sub_resource type="SphereShape3D" id="SphereShape3D_bfsr1"]
-radius = 3.118147
+radius = 0.50424564
+
+[sub_resource type="BoxMesh" id="BoxMesh_60dfp"]
+size = Vector3(100, 1, 100)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_6aj3i"]
+size = Vector3(100, 1, 100)
 
 [node name="Node3D" type="Node3D" unique_id=911065136]
 
@@ -14271,6 +14277,7 @@ shadow_enabled = true
 [node name="VoxObject" type="MeshInstance3D" parent="." unique_id=1476377687]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.5442827, 0)
 material_override = SubResource("ShaderMaterial_joax2")
+cast_shadow = 0
 mesh = SubResource("BoxMesh_hictm")
 script = ExtResource("2_s3n3v")
 vox_resource = ExtResource("3_aeque")
@@ -14290,6 +14297,7 @@ metadata/_custom_type_script = "uid://brokd2hye8luh"
 [node name="VoxObject2" type="MeshInstance3D" parent="." unique_id=1498590366]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -6.37967, 0)
 material_override = SubResource("ShaderMaterial_avkh4")
+cast_shadow = 0
 mesh = SubResource("BoxMesh_jkawn")
 skeleton = NodePath("../VoxObject")
 script = ExtResource("2_s3n3v")
@@ -14301,7 +14309,7 @@ vox_cache = SubResource("Resource_hubsg")
 metadata/_custom_type_script = "uid://brokd2hye8luh"
 
 [node name="RigidBody3D" type="RigidBody3D" parent="." unique_id=2095262906]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9958145, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2, 0.9958145, 0)
 can_sleep = false
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="RigidBody3D" unique_id=1885702769]
@@ -14311,9 +14319,17 @@ shape = SubResource("SphereShape3D_60dfp")
 mesh = SubResource("SphereMesh_60dfp")
 
 [node name="CollisionShape3D2" type="CollisionShape3D" parent="RigidBody3D" unique_id=1324836737]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2.5903997, -0.9958145, 5.550171)
 shape = SubResource("SphereShape3D_bfsr1")
 
 [node name="Player" parent="." unique_id=1532079223 instance=ExtResource("9_f6u32")]
 transform = Transform3D(0.70710677, 0, -0.70710677, 0, 1, 0, 0.70710677, 0, 0.70710677, -4, -0.8736024, 4.2092896)
 single_attack = false
+
+[node name="MeshInstance3D" type="MeshInstance3D" parent="." unique_id=164860649]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 8.617371, -11.883231, -2.1089783)
+mesh = SubResource("BoxMesh_60dfp")
+
+[node name="StaticBody3D" type="StaticBody3D" parent="MeshInstance3D" unique_id=462803912]
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="MeshInstance3D/StaticBody3D" unique_id=774851019]
+shape = SubResource("BoxShape3D_6aj3i")
