@@ -239,6 +239,8 @@ func _notification(what: int) -> void:
 				PhysicsServer3D.body_set_state(body, PhysicsServer3D.BODY_STATE_TRANSFORM, global_transform)
 		NOTIFICATION_PREDELETE:
 			_clear_collision()
+			if is_instance_valid(_shadow_proxy):
+				_shadow_proxy.free()
 
 
 func _cache_collision():
@@ -729,9 +731,8 @@ func _ensure_shadow_proxy() -> void:
 		return
 
 	_shadow_proxy = MeshInstance3D.new()
-	_shadow_proxy.name = "VoxelShadowCaster"
+	_shadow_proxy.name = "VoxShadowCaster"
 	_shadow_proxy.mesh = mesh
-	_shadow_proxy.transform = Transform3D.IDENTITY
 	_shadow_proxy.layers = layers
 	_shadow_proxy.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
 

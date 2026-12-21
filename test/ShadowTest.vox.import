@@ -1,0 +1,16 @@
+[remap]
+
+importer="vox_object.voxel_destruction"
+type="VoxelResource"
+uid="uid://ct38j744xbrel"
+path="res://.godot/imported/ShadowTest.vox-089289ccc328084f488fef34f0624cb7.tres"
+
+[deps]
+
+source_file="res://test/ShadowTest.vox"
+dest_files=["res://.godot/imported/ShadowTest.vox-089289ccc328084f488fef34f0624cb7.tres"]
+
+[params]
+
+Scale=0.1
+Chunk_Size=16
