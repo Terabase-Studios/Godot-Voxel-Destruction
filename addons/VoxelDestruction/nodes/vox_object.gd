@@ -31,6 +31,7 @@ var rendering_queue: Dictionary[Vector3i, bool]
 
 func _ready() -> void:
 	cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_ensure_shadow_proxy()
 	_apply_debug_visibility()
 	if Engine.is_editor_hint() or vox_resource == null:
 		return
@@ -238,6 +239,8 @@ func _notification(what: int) -> void:
 				PhysicsServer3D.body_set_state(body, PhysicsServer3D.BODY_STATE_TRANSFORM, global_transform)
 		NOTIFICATION_PREDELETE:
 			_clear_collision()
+			if is_instance_valid(_shadow_proxy):
+				_shadow_proxy.free()
 
 
 func _cache_collision():
@@ -473,6 +476,7 @@ func _greedy_mesher(chunk: PackedByteArray, chunk_size: int) -> PackedVector3Arr
 # Limits imposed by the Texture2DArray layout: one layer per chunk, size x size*size texels.
 const _MAX_CHUNK_SIZE := 128
 const _MAX_CHUNK_LAYERS := 2048
+const _SHADOW_SHADER: Shader = preload("res://addons/VoxelDestruction/other/vox_shadow_shader.gdshader")
 
 # --- GPU DATA ---
 var _voxel_texture: Texture2DArray
@@ -493,6 +497,8 @@ var _texture_shared := false
 
 # Used to ensure that the mesh is unique
 var _owned_material: ShaderMaterial
+var _shadow_proxy: MeshInstance3D
+var _owned_shadow_material: ShaderMaterial
 
 
 func _clear_gpu_data() -> void:
@@ -686,6 +692,8 @@ func _update_proxy_box(volume_size: Vector3i) -> void:
 	var box := BoxMesh.new()
 	box.size = extent
 	mesh = box
+	if is_instance_valid(_shadow_proxy):
+		_shadow_proxy.mesh = box
 	#extra_cull_margin = 16384.0
 
 	_set_shader_param("volume_size", volume_size)
@@ -718,12 +726,30 @@ func _ensure_unique_material() -> ShaderMaterial:
 	return mat
 
 
+func _ensure_shadow_proxy() -> void:
+	if is_instance_valid(_shadow_proxy):
+		return
+
+	_shadow_proxy = MeshInstance3D.new()
+	_shadow_proxy.name = "VoxShadowCaster"
+	_shadow_proxy.mesh = mesh
+	_shadow_proxy.layers = layers
+	_shadow_proxy.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+
+	_owned_shadow_material = ShaderMaterial.new()
+	_owned_shadow_material.shader = _SHADOW_SHADER
+	_shadow_proxy.material_override = _owned_shadow_material
+	add_child(_shadow_proxy, false, Node.INTERNAL_MODE_FRONT)
+
+
 func _set_shader_param(param: StringName, value: Variant) -> void:
 	var mat := _ensure_unique_material()
 	if mat == null:
 		push_error("[VD ADDON][VoxelObject][%s]: material_override is not a ShaderMaterial." % name)
 		return
 	mat.set_shader_parameter(param, value)
+	if is_instance_valid(_owned_shadow_material) and param != &"palette" and param != &"material_palette":
+		_owned_shadow_material.set_shader_parameter(param, value)
 #endregion
 
 
